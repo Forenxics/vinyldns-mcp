@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Zone names work wherever a tool takes `zone_id` (`example.com` or `example.com.`). They are
+  looked up with `GET /zones/name/{name}`, and plans store the resolved zone ID.
+- `wait_for_change` tool (read-only). It waits for a record set change, a batch change, a zone
+  becoming Active or a zone being deleted, with backoff from 0.5 s to 5 s and a timeout
+  (default 60 s, max 300 s). On timeout it returns the latest state with `done: false`.
+  `confirm_change` now points to it in its follow-up hints. `zone_active` accepts a zone name
+  even right after a connect, when VinylDNS doesn't know the name yet; `zone_deleted` needs the
+  zone ID.
+
+### Changed
+- End-to-end test fixtures use UUID zone IDs, since non-UUID values are now treated as names.
+
 ## [0.2.0] - 2026-10-08
 
 First release with prebuilt binaries.

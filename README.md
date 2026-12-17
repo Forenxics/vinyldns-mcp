@@ -93,6 +93,7 @@ enabled, *"Point api.example.com at 10.0.0.5 with a 5 minute TTL"*.
 | `plan_cancel_batch_change` | write (plan) | Cancel your own batch change that is still waiting for review |
 | `confirm_change` | write | Applies a plan (and asks the user, when the client supports it) |
 | `list_pending_changes`, `discard_pending_change` | write | Manage plans that have not been applied yet |
+| `wait_for_change` | read | Wait until a record set change, batch change or zone change finishes |
 | `check_record_set_dns`, `check_zone_dns` | read | Compare VinylDNS with what the authoritative DNS servers actually serve: wrong values, TTL differences, records missing from DNS, nameservers that disagree |
 | `list_deleted_zones`, `list_backend_ids` | read | Deleted (abandoned) zones; DNS backends configured on the server |
 | `plan_approve_batch_change`, `plan_reject_batch_change` | admin (plan) | Review batch changes waiting for manual approval (support/super users) |
@@ -101,6 +102,8 @@ enabled, *"Point api.example.com at 10.0.0.5 with a 5 minute TTL"*.
 | `plan_sync_zone` | admin (plan) | Re-read the zone from the DNS server |
 | `plan_delete_zone` | admin (plan) | Abandon a zone (records stay in DNS); the zone name must be typed again |
 | `plan_add_zone_acl_rule`, `plan_delete_zone_acl_rule` | admin (plan) | Grant or revoke access to records in a zone |
+
+Wherever a tool takes `zone_id`, a zone name such as `example.com` works too.
 
 Full parameter reference: [docs/TOOLS.md](docs/TOOLS.md).
 

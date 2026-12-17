@@ -14,15 +14,15 @@ use wiremock::{
 /// Mocks the zone lookup and empty record set search used by plan_create_record_set.
 async fn mock_zone(api: &MockServer) {
     Mock::given(method("GET"))
-        .and(path("/zones/z1"))
+        .and(path("/zones/11111111-2222-3333-4444-555555555555"))
         .respond_with(
             ResponseTemplate::new(200)
-                .set_body_json(json!({ "zone": { "id": "z1", "name": "example.com.", "shared": false } })),
+                .set_body_json(json!({ "zone": { "id": "11111111-2222-3333-4444-555555555555", "name": "example.com.", "shared": false } })),
         )
         .mount(api)
         .await;
     Mock::given(method("GET"))
-        .and(path("/zones/z1/recordsets"))
+        .and(path("/zones/11111111-2222-3333-4444-555555555555/recordsets"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "recordSets": [] })))
         .mount(api)
         .await;
@@ -30,7 +30,7 @@ async fn mock_zone(api: &MockServer) {
 
 fn create_args() -> Value {
     json!({
-        "zone_id": "z1",
+        "zone_id": "11111111-2222-3333-4444-555555555555",
         "name": "www",
         "record_type": "a",
         "ttl": 300,
@@ -140,9 +140,9 @@ async fn create_is_applied_only_after_elicitation_confirms() {
     let api = MockServer::start().await;
     mock_zone(&api).await;
     Mock::given(method("POST"))
-        .and(path("/zones/z1/recordsets"))
+        .and(path("/zones/11111111-2222-3333-4444-555555555555/recordsets"))
         .and(body_partial_json(
-            json!({ "zoneId": "z1", "name": "www", "type": "A", "ttl": 300 }),
+            json!({ "zoneId": "11111111-2222-3333-4444-555555555555", "name": "www", "type": "A", "ttl": 300 }),
         ))
         .and(signed)
         .respond_with(ResponseTemplate::new(202).set_body_json(json!({ "id": "chg-1", "status": "Pending" })))
@@ -175,7 +175,7 @@ async fn declining_the_elicitation_discards_the_plan() {
     let api = MockServer::start().await;
     mock_zone(&api).await;
     Mock::given(method("POST"))
-        .and(path("/zones/z1/recordsets"))
+        .and(path("/zones/11111111-2222-3333-4444-555555555555/recordsets"))
         .respond_with(ResponseTemplate::new(202))
         .expect(0)
         .mount(&api)
@@ -203,7 +203,7 @@ async fn elicit_mode_refuses_clients_without_elicitation() {
     let api = MockServer::start().await;
     mock_zone(&api).await;
     Mock::given(method("POST"))
-        .and(path("/zones/z1/recordsets"))
+        .and(path("/zones/11111111-2222-3333-4444-555555555555/recordsets"))
         .respond_with(ResponseTemplate::new(202))
         .expect(0)
         .mount(&api)
@@ -225,7 +225,7 @@ async fn auto_mode_falls_back_to_token_confirmation() {
     let api = MockServer::start().await;
     mock_zone(&api).await;
     Mock::given(method("POST"))
-        .and(path("/zones/z1/recordsets"))
+        .and(path("/zones/11111111-2222-3333-4444-555555555555/recordsets"))
         .respond_with(ResponseTemplate::new(202).set_body_json(json!({ "id": "chg-2" })))
         .expect(1)
         .mount(&api)
@@ -245,12 +245,12 @@ async fn auto_mode_falls_back_to_token_confirmation() {
 async fn create_warns_about_existing_record_set() {
     let api = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/zones/z1"))
+        .and(path("/zones/11111111-2222-3333-4444-555555555555"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "zone": { "name": "example.com." } })))
         .mount(&api)
         .await;
     Mock::given(method("GET"))
-        .and(path("/zones/z1/recordsets"))
+        .and(path("/zones/11111111-2222-3333-4444-555555555555/recordsets"))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_json(json!({ "recordSets": [{ "id": "rs-9", "name": "www", "type": "A" }] })),
@@ -275,15 +275,15 @@ async fn create_warns_about_existing_record_set() {
 async fn update_preserves_owner_group_and_shows_diff() {
     let api = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/zones/z1/recordsets/rs1"))
+        .and(path("/zones/11111111-2222-3333-4444-555555555555/recordsets/rs1"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "recordSet": {
-            "id": "rs1", "zoneId": "z1", "name": "www", "type": "A", "ttl": 300,
+            "id": "rs1", "zoneId": "11111111-2222-3333-4444-555555555555", "name": "www", "type": "A", "ttl": 300,
             "records": [{ "address": "10.0.0.5" }], "ownerGroupId": "g1", "fqdn": "www.example.com."
         }})))
         .mount(&api)
         .await;
     Mock::given(method("PUT"))
-        .and(path("/zones/z1/recordsets/rs1"))
+        .and(path("/zones/11111111-2222-3333-4444-555555555555/recordsets/rs1"))
         .and(body_partial_json(
             json!({ "id": "rs1", "ttl": 600, "ownerGroupId": "g1", "records": [{ "address": "10.0.0.5" }] }),
         ))
@@ -301,7 +301,7 @@ async fn update_preserves_owner_group_and_shows_diff() {
         &call(
             &client,
             "plan_update_record_set",
-            json!({ "zone_id": "z1", "record_set_id": "rs1", "ttl": 600 }),
+            json!({ "zone_id": "11111111-2222-3333-4444-555555555555", "record_set_id": "rs1", "ttl": 600 }),
         )
         .await,
     );

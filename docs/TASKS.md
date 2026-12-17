@@ -56,8 +56,8 @@ When a task finishes, its stage is set to **Completed** and the date is recorded
 | 23a | Prefer IPv4 nameserver addresses (found while testing: IPv6-first failed on IPv4-only hosts) | Completed | 2026-10-08 |
 | 24 | Optional: publish to crates.io and MCP registries | Waiting | |
 | 25 | Optional: offer the server upstream to the VinylDNS project | Waiting | |
-| 26 | v0.3.0: accept zone names wherever a zone ID is taken (looked up automatically); fewer ID mix-ups, especially for small local models | Waiting (scheduled for v0.3.0) | |
-| 27 | v0.3.0: `wait_for_change` tool: poll a record set or batch change until Complete or Failed, instead of the model looping itself | Waiting (scheduled for v0.3.0) | |
+| 26 | v0.3.0: accept zone names wherever a zone ID is taken (looked up automatically); fewer ID mix-ups, especially for small local models | Testing (unit, end-to-end and live tests; awaiting PR and CI) | |
+| 27 | v0.3.0: `wait_for_change` tool: poll a record set or batch change until Complete or Failed, instead of the model looping itself | Testing (unit, end-to-end and live tests; awaiting PR and CI) | |
 | 28 | v0.3.0: tool allowlist setting (`VINYLDNS_MCP_TOOLS=...`): register only the tools a given agent needs | Waiting (scheduled for v0.3.0) | |
 | 29 | v0.3.0: local policy file: allowed zones, record types, TTL bounds and maximum changes per confirmation, plus read-only zone allowlists, on top of VinylDNS permissions | Waiting (scheduled for v0.3.0) | |
 | 30 | v0.3.0: run the live quickstart smoke tests (records, admin, DNS) in CI on every pull request | Waiting (scheduled for v0.3.0) | |

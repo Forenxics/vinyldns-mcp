@@ -2,19 +2,29 @@
 
 _Updated at the end of every working session._
 
-## Current state: v0.2.0 released (2026-11-14); next is v0.3.0 (HTTP transport)
+## Current state: v0.2.0 released; v0.3.0 in progress (tasks 26 and 27 awaiting review)
 
-**Last session: 2026-11-14 (session 5: v0.2.0 release check)**
+**Last session: 2026-12-17 (session 6: v0.3.0 plan, zone names, wait_for_change)**
 
 ### Done this session
-- The owner ran the Release workflow from `main` with `v0.2.0`. All 7 jobs passed on the first
-  attempt: validation and tests, 5 builds (`--version` checked on Linux musl, macOS ARM64 and
-  Windows), and publish.
-- The workflow created the `v0.2.0` tag on `970b67e` and published
-  https://github.com/Forenxics/vinyldns-mcp/releases/tag/v0.2.0 with 5 archives,
-  `SHA256SUMS.txt`, notes from the changelog, and build provenance attestations.
-- Checked independently: the Linux x86_64 archive downloads, matches `SHA256SUMS.txt`, contains
-  the binary, README, LICENSE and CHANGELOG, is fully static, and reports `vinyldns-mcp 0.2.0`.
+- Agreed the v0.3.0 plan (tasks 22, 26-33) and backlog (34-49); merged as PR #6. GitHub's
+  macOS job couldn't get a runner, so the macOS checks were run on a NoMac Mac instead (all
+  passed, cost $0.09) before merging.
+- Task 26: zone names work wherever a tool takes `zone_id`. They are resolved with
+  `GET /zones/name/{name}`, and plans store the UUID. Test fixtures now use UUID zone IDs.
+- Task 27: `wait_for_change` (record set change, batch change, zone_active, zone_deleted),
+  with backoff and a timeout that returns `done: false`. Follow-up hints point to it.
+- Bug found by live testing and fixed: `zone_active` by name failed right after a connect,
+  because the name isn't known yet. It now polls by name and treats 404 as "not ready yet".
+- Tests: 72 pass, 15 of them new (9 end-to-end, 6 unit).
+  Clippy is clean, the build works on Rust 1.89, and actionlint passes.
+  - Live against the VinylDNS 0.20.2 quickstart: the record, admin and DNS smoke tests pass,
+    now using zone names and `wait_for_change` (2 polls, about 1 s, per record change).
+  - Connect `dummy.` → `zone_active` by name: 2 polls. Delete → `zone_deleted` by ID: 1 poll,
+    and the zone was confirmed gone.
+
+### Earlier (session 5: v0.2.0 release)
+- v0.2.0 published with 5 binaries and checksums; the first release workflow run passed.
 
 ### Earlier (session 4: DNS cross-check and release preparation)
 - Merged PR #3 (DNS cross-check) after all 5 CI checks passed, including macOS and Windows
@@ -45,8 +55,7 @@ _Updated at the end of every working session._
 1. Owner: create tag `v0.1.0` on commit `b88d355` (task 16c), so the changelog's 0.1.0 link works.
 2. Try the released binary in Claude Code or Claude Desktop with a real user (task 17).
 3. v0.3.0, in suggested order:
-   - zone names instead of IDs and `wait_for_change` (tasks 26, 27): cheap, and the biggest gain
-     in reliability for agents;
+   - zone names instead of IDs and `wait_for_change` (tasks 26, 27): done, awaiting PR review;
    - tool allowlist and local policy file (28, 29): safe delegation, which the shared HTTP
      transport will need anyway;
    - live smoke tests and `cargo audit` in CI (30, 31): protect everything else;
