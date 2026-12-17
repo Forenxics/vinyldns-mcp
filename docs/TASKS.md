@@ -16,6 +16,8 @@ When a task finishes, its stage is set to **Completed** and the date is recorded
 | 2026-10-08 | PR #2 (admin and zone tools) merged; DNS cross-check implemented (task 23) |
 | 2026-10-08 | PR #3 (DNS cross-check) merged; v0.2.0 release prepared; HTTP transport moved to v0.3.0 |
 | 2026-11-14 | **v0.2.0 released**: 5 prebuilt binaries, `SHA256SUMS.txt` and provenance attestations; first release workflow run passed on the first attempt |
+| 2026-12-17 | v0.3.0 scope extended: tasks 26-33 added alongside the HTTP transport (22) |
+| 2026-12-17 | Backlog: tasks 34-49 added as optional, unscheduled ideas |
 
 ## Tasks
 
@@ -54,3 +56,27 @@ When a task finishes, its stage is set to **Completed** and the date is recorded
 | 23a | Prefer IPv4 nameserver addresses (found while testing: IPv6-first failed on IPv4-only hosts) | Completed | 2026-10-08 |
 | 24 | Optional: publish to crates.io and MCP registries | Waiting | |
 | 25 | Optional: offer the server upstream to the VinylDNS project | Waiting | |
+| 26 | v0.3.0: accept zone names wherever a zone ID is taken (looked up automatically); fewer ID mix-ups, especially for small local models | Waiting (scheduled for v0.3.0) | |
+| 27 | v0.3.0: `wait_for_change` tool: poll a record set or batch change until Complete or Failed, instead of the model looping itself | Waiting (scheduled for v0.3.0) | |
+| 28 | v0.3.0: tool allowlist setting (`VINYLDNS_MCP_TOOLS=...`): register only the tools a given agent needs | Waiting (scheduled for v0.3.0) | |
+| 29 | v0.3.0: local policy file: allowed zones, record types, TTL bounds and maximum changes per confirmation, plus read-only zone allowlists, on top of VinylDNS permissions | Waiting (scheduled for v0.3.0) | |
+| 30 | v0.3.0: run the live quickstart smoke tests (records, admin, DNS) in CI on every pull request | Waiting (scheduled for v0.3.0) | |
+| 31 | v0.3.0: `cargo audit` / `cargo deny` in CI and Dependabot for dependency and GitHub Actions updates | Waiting (scheduled for v0.3.0) | |
+| 32 | v0.3.0: forward/reverse consistency check (A/AAAA records without a matching PTR, PTRs that don't resolve back) | Waiting (scheduled for v0.3.0) | |
+| 33 | v0.3.0: lame delegation check (NS records pointing at servers that don't answer authoritatively) | Waiting (scheduled for v0.3.0) | |
+| 34 | Optional: MCP prompts: ready-made workflows the client shows as commands (audit zone, plan a migration, explain a batch change) | Waiting (backlog, unscheduled) | |
+| 35 | Optional: MCP resources: zones and docs exposed as readable resources a client can attach without tool calls | Waiting (backlog, unscheduled) | |
+| 36 | Optional: `plan_revert_change`: undo a record set change by restoring its previous state from VinylDNS's change history | Waiting (backlog, unscheduled) | |
+| 37 | Optional: Batch pre-flight check: test each change against existing records (conflicts, CNAME clashes, missing owner group) before submission, since VinylDNS has no dry run | Waiting (backlog, unscheduled) | |
+| 38 | Optional: Local audit log: JSONL file of every plan, confirmation and decline (who, what, when, applied or not) | Waiting (backlog, unscheduled) | |
+| 39 | Optional: SOA serial consistency check: compare serials across nameservers to catch secondaries that stopped updating | Waiting (backlog, unscheduled) | |
+| 40 | Optional: DNSSEC sanity check: DS against the child zone's DNSKEY, and signatures close to expiring | Waiting (backlog, unscheduled) | |
+| 41 | Optional: CAA check: show which certificate authorities may issue certificates for each name | Waiting (backlog, unscheduled) | |
+| 42 | Optional: Export a zone as a BIND zone file (read-only; backups, reviews, migrations) | Waiting (backlog, unscheduled) | |
+| 43 | Optional: Import a BIND zone file or CSV as a reviewable batch change plan | Waiting (backlog, unscheduled) | |
+| 44 | Optional: `resolve_name` tool: resolve any name and follow CNAME chains (e.g. finding CNAMEs to deleted cloud resources) | Waiting (backlog, unscheduled) | |
+| 45 | Optional: `find_references` tool: find every record whose data mentions a name or IP range (decommissioning, impact of a delete) | Waiting (backlog, unscheduled) | |
+| 46 | Optional: Scheduled drift report: run `check_zone_dns` across all zones and write a dated report | Waiting (backlog, unscheduled) | |
+| 47 | Optional: Fuzz tests for request signing and record canonicalization | Waiting (backlog, unscheduled) | |
+| 48 | Optional: SBOM (software bill of materials) attached to each release | Waiting (backlog, unscheduled) | |
+| 49 | Optional: Signed and notarized macOS and Windows binaries (needs paid Apple and Windows signing certificates) | Waiting (backlog, unscheduled) | |
