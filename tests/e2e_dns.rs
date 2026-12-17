@@ -101,26 +101,31 @@ fn a(name: &str, ttl: u32, ip: &str) -> Record {
 }
 
 fn rs(id: &str, name: &str, rtype: &str, ttl: u32, records: Value) -> Value {
-    json!({ "id": id, "zoneId": "z1", "name": name, "type": rtype, "ttl": ttl, "records": records, "status": "Active" })
+    json!({ "id": id, "zoneId": "11111111-2222-3333-4444-555555555555", "name": name, "type": rtype, "ttl": ttl, "records": records, "status": "Active" })
 }
 
 async fn mock_vinyldns(api: &MockServer, record_sets: Vec<Value>) {
     Mock::given(method("GET"))
-        .and(path("/zones/z1"))
+        .and(path("/zones/11111111-2222-3333-4444-555555555555"))
         .respond_with(
-            ResponseTemplate::new(200).set_body_json(json!({ "zone": { "id": "z1", "name": "example.com." } })),
+            ResponseTemplate::new(200).set_body_json(
+                json!({ "zone": { "id": "11111111-2222-3333-4444-555555555555", "name": "example.com." } }),
+            ),
         )
         .mount(api)
         .await;
     for r in &record_sets {
         Mock::given(method("GET"))
-            .and(path(format!("/zones/z1/recordsets/{}", r["id"].as_str().unwrap())))
+            .and(path(format!(
+                "/zones/11111111-2222-3333-4444-555555555555/recordsets/{}",
+                r["id"].as_str().unwrap()
+            )))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "recordSet": r })))
             .mount(api)
             .await;
     }
     Mock::given(method("GET"))
-        .and(path("/zones/z1/recordsets"))
+        .and(path("/zones/11111111-2222-3333-4444-555555555555/recordsets"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "recordSets": record_sets, "maxItems": 100 })))
         .mount(api)
         .await;
@@ -149,7 +154,7 @@ async fn record_set_in_sync() {
         &call(
             &client,
             "check_record_set_dns",
-            json!({ "zone_id": "z1", "record_set_id": "r1", "nameservers": [dns.addr.to_string()] }),
+            json!({ "zone_id": "11111111-2222-3333-4444-555555555555", "record_set_id": "r1", "nameservers": [dns.addr.to_string()] }),
         )
         .await,
     );
@@ -213,7 +218,7 @@ async fn zone_check_reports_each_kind_of_drift() {
         &call(
             &client,
             "check_zone_dns",
-            json!({ "zone_id": "z1", "nameservers": [dns.addr.to_string()], "include_in_sync": true }),
+            json!({ "zone_id": "11111111-2222-3333-4444-555555555555", "nameservers": [dns.addr.to_string()], "include_in_sync": true }),
         )
         .await,
     );
@@ -263,7 +268,7 @@ async fn unreachable_nameserver_is_an_error_not_a_hang() {
         &call(
             &client,
             "check_record_set_dns",
-            json!({ "zone_id": "z1", "record_set_id": "r1", "nameservers": [addr.to_string()] }),
+            json!({ "zone_id": "11111111-2222-3333-4444-555555555555", "record_set_id": "r1", "nameservers": [addr.to_string()] }),
         )
         .await,
     );

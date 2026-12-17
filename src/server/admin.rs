@@ -121,7 +121,7 @@ pub struct ConnectZoneParams {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct UpdateZoneParams {
-    /// Zone ID (UUID).
+    /// Zone ID (UUID) or zone name, e.g. `example.com.`.
     pub zone_id: String,
     /// New contact email.
     #[serde(default)]
@@ -142,13 +142,13 @@ pub struct UpdateZoneParams {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ZoneIdParam {
-    /// Zone ID (UUID).
+    /// Zone ID (UUID) or zone name, e.g. `example.com.`.
     pub zone_id: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct DeleteZoneParams {
-    /// Zone ID (UUID).
+    /// Zone ID (UUID) or zone name, e.g. `example.com.`.
     pub zone_id: String,
     /// The zone's name typed out again (e.g. `example.com.`), as a guard against deleting the wrong zone.
     pub confirm_zone_name: String,
@@ -168,7 +168,7 @@ pub enum AccessLevel {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct AclRuleParams {
-    /// Zone ID (UUID).
+    /// Zone ID (UUID) or zone name, e.g. `example.com.`.
     pub zone_id: String,
     /// Access granted by the rule.
     pub access_level: AccessLevel,
@@ -442,8 +442,7 @@ impl VinylDnsServer {
 
     /// Executes zone and review actions for [`VinylDnsServer::apply`].
     pub(super) async fn apply_admin(&self, action: &PlannedAction) -> (Result<Value, ApiError>, &'static str) {
-        const ZONE_FOLLOW_UP: &str =
-            "Zone changes are processed asynchronously: use get_zone (status) and list_zone_changes to follow it.";
+        const ZONE_FOLLOW_UP: &str = "Zone changes are processed asynchronously: call wait_for_change with kind zone_active and the zone, or check list_zone_changes.";
         match action {
             PlannedAction::ApproveBatchChange { batch_change_id, body } => (
                 self.client
@@ -453,7 +452,7 @@ impl VinylDnsServer {
                         Some(body),
                     )
                     .await,
-                "Approved: the changes are being applied. Use get_batch_change to follow progress.",
+                "Approved: the changes are being applied. Call wait_for_change with kind batch_change to follow progress.",
             ),
             PlannedAction::RejectBatchChange { batch_change_id, body } => (
                 self.client
@@ -474,11 +473,11 @@ impl VinylDnsServer {
                 self.client
                     .post(&format!("zones/{}/sync", segment(zone_id)), &[], None)
                     .await,
-                "Sync started; the zone shows status Syncing until it finishes. Use get_zone to check.",
+                "Sync started; the zone shows status Syncing until it finishes. Call wait_for_change with kind zone_active.",
             ),
             PlannedAction::DeleteZone { zone_id } => (
                 self.client.delete(&format!("zones/{}", segment(zone_id)), None).await,
-                "The zone is being disconnected from VinylDNS; its records remain on the DNS server.",
+                "The zone is being disconnected from VinylDNS; its records remain on the DNS server. Call wait_for_change with kind zone_deleted and the zone ID to confirm.",
             ),
             PlannedAction::AddZoneAclRule { zone_id, body } => (
                 self.client
@@ -659,7 +658,8 @@ impl VinylDnsServer {
             open_world_hint = true
         )
     )]
-    async fn plan_update_zone(&self, Parameters(p): Parameters<UpdateZoneParams>) -> ToolResult {
+    async fn plan_update_zone(&self, Parameters(mut p): Parameters<UpdateZoneParams>) -> ToolResult {
+        p.zone_id = zone!(self, &p.zone_id);
         if p.email.is_none()
             && p.admin_group_id.is_none()
             && p.shared.is_none()
@@ -757,7 +757,8 @@ impl VinylDnsServer {
             open_world_hint = true
         )
     )]
-    async fn plan_sync_zone(&self, Parameters(p): Parameters<ZoneIdParam>) -> ToolResult {
+    async fn plan_sync_zone(&self, Parameters(mut p): Parameters<ZoneIdParam>) -> ToolResult {
+        p.zone_id = zone!(self, &p.zone_id);
         let zone = api!(self.fetch_zone(&p.zone_id).await);
         let status = zone.get("status").and_then(Value::as_str).unwrap_or("?");
         let mut warnings = Vec::new();
@@ -789,7 +790,8 @@ impl VinylDnsServer {
             open_world_hint = true
         )
     )]
-    async fn plan_delete_zone(&self, Parameters(p): Parameters<DeleteZoneParams>) -> ToolResult {
+    async fn plan_delete_zone(&self, Parameters(mut p): Parameters<DeleteZoneParams>) -> ToolResult {
+        p.zone_id = zone!(self, &p.zone_id);
         let zone = api!(self.fetch_zone(&p.zone_id).await);
         let name = zone.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
         if !same_zone_name(&name, &p.confirm_zone_name) {
@@ -827,7 +829,8 @@ impl VinylDnsServer {
             open_world_hint = true
         )
     )]
-    async fn plan_add_zone_acl_rule(&self, Parameters(p): Parameters<AclRuleParams>) -> ToolResult {
+    async fn plan_add_zone_acl_rule(&self, Parameters(mut p): Parameters<AclRuleParams>) -> ToolResult {
+        p.zone_id = zone!(self, &p.zone_id);
         let rule = match acl_rule_json(&p) {
             Ok(r) => r,
             Err(e) => return tool_error(e),
@@ -868,7 +871,8 @@ impl VinylDnsServer {
             open_world_hint = true
         )
     )]
-    async fn plan_delete_zone_acl_rule(&self, Parameters(p): Parameters<AclRuleParams>) -> ToolResult {
+    async fn plan_delete_zone_acl_rule(&self, Parameters(mut p): Parameters<AclRuleParams>) -> ToolResult {
+        p.zone_id = zone!(self, &p.zone_id);
         let wanted = match acl_rule_json(&p) {
             Ok(r) => r,
             Err(e) => return tool_error(e),

@@ -25,7 +25,7 @@ const MAX_DETAILED_PROBLEMS: usize = 50;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct CheckRecordSetDnsParams {
-    /// Zone ID (UUID).
+    /// Zone ID (UUID) or zone name, e.g. `example.com.`.
     pub zone_id: String,
     /// Record set ID (UUID).
     pub record_set_id: String,
@@ -37,7 +37,7 @@ pub struct CheckRecordSetDnsParams {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct CheckZoneDnsParams {
-    /// Zone ID (UUID).
+    /// Zone ID (UUID) or zone name, e.g. `example.com.`.
     pub zone_id: String,
     /// Nameservers to query; see `check_record_set_dns`.
     #[serde(default)]
@@ -221,7 +221,8 @@ impl VinylDnsServer {
             open_world_hint = true
         )
     )]
-    async fn check_record_set_dns(&self, Parameters(p): Parameters<CheckRecordSetDnsParams>) -> ToolResult {
+    async fn check_record_set_dns(&self, Parameters(mut p): Parameters<CheckRecordSetDnsParams>) -> ToolResult {
+        p.zone_id = zone!(self, &p.zone_id);
         let zone_name = api!(self.zone_name(&p.zone_id).await);
         let rs = api!(
             self.client
@@ -248,7 +249,8 @@ impl VinylDnsServer {
                        use plan_sync_zone for that. Read-only.",
         annotations(title = "Check zone against DNS", read_only_hint = true, open_world_hint = true)
     )]
-    async fn check_zone_dns(&self, Parameters(p): Parameters<CheckZoneDnsParams>) -> ToolResult {
+    async fn check_zone_dns(&self, Parameters(mut p): Parameters<CheckZoneDnsParams>) -> ToolResult {
+        p.zone_id = zone!(self, &p.zone_id);
         let limit = p.max_record_sets.unwrap_or(DEFAULT_ZONE_LIMIT).clamp(1, MAX_ZONE_LIMIT);
         let zone_name = api!(self.zone_name(&p.zone_id).await);
         let (servers, source) = match self.nameservers_for(&zone_name, p.nameservers).await {

@@ -15,7 +15,7 @@ use wiremock::{
 
 fn zone() -> Value {
     json!({
-        "id": "z1",
+        "id": "11111111-2222-3333-4444-555555555555",
         "name": "example.com.",
         "email": "old@example.com",
         "status": "Active",
@@ -35,7 +35,7 @@ fn zone() -> Value {
 
 async fn mock_zone(api: &MockServer) {
     Mock::given(method("GET"))
-        .and(path("/zones/z1"))
+        .and(path("/zones/11111111-2222-3333-4444-555555555555"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "zone": zone() })))
         .mount(api)
         .await;
@@ -80,9 +80,9 @@ async fn update_zone_carries_over_connection_and_acl() {
     // The PUT must keep the (already encrypted) connection key and the ACL rules,
     // without the display-only `displayName`.
     Mock::given(method("PUT"))
-        .and(path("/zones/z1"))
+        .and(path("/zones/11111111-2222-3333-4444-555555555555"))
         .and(body_json(json!({
-            "id": "z1",
+            "id": "11111111-2222-3333-4444-555555555555",
             "name": "example.com.",
             "email": "new@example.com",
             "adminGroupId": "g1",
@@ -105,7 +105,7 @@ async fn update_zone_carries_over_connection_and_acl() {
         &call(
             &client,
             "plan_update_zone",
-            json!({ "zone_id": "z1", "email": "new@example.com" }),
+            json!({ "zone_id": "11111111-2222-3333-4444-555555555555", "email": "new@example.com" }),
         )
         .await,
     );
@@ -130,7 +130,7 @@ async fn update_zone_refuses_no_op() {
     let result = call(
         &client,
         "plan_update_zone",
-        json!({ "zone_id": "z1", "email": "old@example.com" }),
+        json!({ "zone_id": "11111111-2222-3333-4444-555555555555", "email": "old@example.com" }),
     )
     .await;
     assert_eq!(result.is_error, Some(true));
@@ -142,12 +142,12 @@ async fn delete_zone_requires_matching_name() {
     let api = MockServer::start().await;
     mock_zone(&api).await;
     Mock::given(method("GET"))
-        .and(path("/zones/z1/recordsetcount"))
+        .and(path("/zones/11111111-2222-3333-4444-555555555555/recordsetcount"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "count": 12 })))
         .mount(&api)
         .await;
     Mock::given(method("DELETE"))
-        .and(path("/zones/z1"))
+        .and(path("/zones/11111111-2222-3333-4444-555555555555"))
         .respond_with(ResponseTemplate::new(202).set_body_json(json!({ "id": "zc-del" })))
         .expect(1)
         .mount(&api)
@@ -157,7 +157,7 @@ async fn delete_zone_requires_matching_name() {
     let wrong = call(
         &client,
         "plan_delete_zone",
-        json!({ "zone_id": "z1", "confirm_zone_name": "example.org." }),
+        json!({ "zone_id": "11111111-2222-3333-4444-555555555555", "confirm_zone_name": "example.org." }),
     )
     .await;
     assert_eq!(wrong.is_error, Some(true));
@@ -167,7 +167,7 @@ async fn delete_zone_requires_matching_name() {
         &call(
             &client,
             "plan_delete_zone",
-            json!({ "zone_id": "z1", "confirm_zone_name": "Example.com" }),
+            json!({ "zone_id": "11111111-2222-3333-4444-555555555555", "confirm_zone_name": "Example.com" }),
         )
         .await,
     );
@@ -313,7 +313,7 @@ async fn delete_acl_rule_sends_the_stored_rule() {
     // The description was not given, but the stored rule (with it) is sent,
     // because VinylDNS removes rules by exact equality.
     Mock::given(method("DELETE"))
-        .and(path("/zones/z1/acl/rules"))
+        .and(path("/zones/11111111-2222-3333-4444-555555555555/acl/rules"))
         .and(body_json(
             json!({ "accessLevel": "Read", "groupId": "g2", "recordTypes": ["A"], "description": "ops" }),
         ))
@@ -326,7 +326,7 @@ async fn delete_acl_rule_sends_the_stored_rule() {
     let missing = call(
         &client,
         "plan_delete_zone_acl_rule",
-        json!({ "zone_id": "z1", "access_level": "Write", "group_id": "g2" }),
+        json!({ "zone_id": "11111111-2222-3333-4444-555555555555", "access_level": "Write", "group_id": "g2" }),
     )
     .await;
     assert_eq!(missing.is_error, Some(true));
@@ -336,7 +336,7 @@ async fn delete_acl_rule_sends_the_stored_rule() {
         &call(
             &client,
             "plan_delete_zone_acl_rule",
-            json!({ "zone_id": "z1", "access_level": "Read", "group_id": "g2", "record_types": ["a"] }),
+            json!({ "zone_id": "11111111-2222-3333-4444-555555555555", "access_level": "Read", "group_id": "g2", "record_types": ["a"] }),
         )
         .await,
     );
@@ -349,7 +349,7 @@ async fn add_acl_rule_warns_when_rule_applies_to_everyone() {
     let api = MockServer::start().await;
     mock_zone(&api).await;
     Mock::given(method("PUT"))
-        .and(path("/zones/z1/acl/rules"))
+        .and(path("/zones/11111111-2222-3333-4444-555555555555/acl/rules"))
         .and(body_json(
             json!({ "accessLevel": "Read", "recordTypes": [], "recordMask": "^www.*" }),
         ))
@@ -363,7 +363,7 @@ async fn add_acl_rule_warns_when_rule_applies_to_everyone() {
         &call(
             &client,
             "plan_add_zone_acl_rule",
-            json!({ "zone_id": "z1", "access_level": "Read", "record_mask": "^www.*" }),
+            json!({ "zone_id": "11111111-2222-3333-4444-555555555555", "access_level": "Read", "record_mask": "^www.*" }),
         )
         .await,
     );

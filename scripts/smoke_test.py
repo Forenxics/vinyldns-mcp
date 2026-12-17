@@ -113,20 +113,15 @@ class Mcp:
 
 
 def wait_complete(mcp, zone_id, applied):
+    """Waits for a confirmed record set change with wait_for_change."""
     change = applied["result"]
-    for _ in range(30):
-        args = {"zone_id": zone_id, "record_set_id": change["recordSet"]["id"], "change_id": change["id"]}
-        result = mcp.request("tools/call", {"name": "get_record_set_change", "arguments": args})
-        if result.get("isError"):  # 404 while the change is still queued
-            time.sleep(1)
-            continue
-        c = json.loads(result["content"][0]["text"])
-        if c["status"] in ("Complete", "Failed"):
-            assert c["status"] == "Complete", c
-            print(f"  ok  {change['changeType']} {change['recordSet']['name']} -> Complete")
-            return change["recordSet"]["id"]
-        time.sleep(1)
-    raise AssertionError("record change did not complete")
+    out = mcp.tool("wait_for_change", {"kind": "record_set_change", "zone_id": zone_id,
+                                       "record_set_id": change["recordSet"]["id"], "change_id": change["id"],
+                                       "timeout_seconds": 60})
+    assert out["done"] and out["status"] == "Complete", out
+    print(f"  ok  {change['changeType']} {change['recordSet']['name']} -> Complete "
+          f"({out['polls']} polls, {out['waited_seconds']}s)")
+    return change["recordSet"]["id"]
 
 
 def main():
@@ -145,7 +140,7 @@ def main():
         mcp.tool("get_user", {"user": "ok"})
 
         name = f"mcp-smoke-{int(time.time())}"
-        plan = mcp.tool("plan_create_record_set", {"zone_id": zone_id, "name": name, "record_type": "A",
+        plan = mcp.tool("plan_create_record_set", {"zone_id": ZONE, "name": name, "record_type": "A",
                                                    "ttl": 300, "records": [{"address": "192.0.2.10"}]})
         rs_id = wait_complete(mcp, zone_id, mcp.tool("confirm_change", {"token": plan["token"]}))
         mcp.tool("confirm_change", {"token": plan["token"]}, expect_error=True)  # single use
@@ -164,14 +159,12 @@ def main():
             {"change_type": "Add", "input_name": f"{name}-batch.{ZONE}", "record_type": "A", "ttl": 300,
              "record": {"address": "192.0.2.20"}}]})
         batch = mcp.tool("confirm_change", {"token": plan["token"]})["result"]
-        for _ in range(30):
-            b = mcp.tool("get_batch_change", {"id": batch["id"]})
-            if b["status"] not in ("PendingProcessing",):
-                break
-            time.sleep(1)
-        assert b["status"] == "Complete", b
+        waited = mcp.tool("wait_for_change", {"kind": "batch_change", "batch_change_id": batch["id"]})
+        assert waited["done"] and waited["status"] == "Complete", waited
+        b = waited["result"]
+        print(f"  ok  batch {batch['id']} -> Complete ({waited['polls']} polls)")
         mcp.tool("list_batch_changes")
-        mcp.tool("list_record_set_changes", {"zone_id": zone_id, "max_items": 5})
+        mcp.tool("list_record_set_changes", {"zone_id": ZONE.rstrip("."), "max_items": 5})
 
         plan = mcp.tool("plan_delete_record_set", {"zone_id": zone_id, "record_set_id": b["changes"][0]["recordSetId"]})
         mcp.tool("discard_pending_change", {"token": plan["token"]})

@@ -5,6 +5,12 @@ responses, transport errors) come back as **tool errors**: the model sees the
 VinylDNS message, plus a hint for common status codes, so it can correct
 itself. Parameters use `snake_case`. IDs are VinylDNS UUIDs.
 
+**Zone names work wherever a tool takes `zone_id`.** A UUID is used as is;
+anything else is treated as a zone name (`example.com` or `example.com.`) and
+looked up with `GET /zones/name/{name}`. That costs one extra API call. Plans
+always store the resolved UUID. An unknown name is a tool error that suggests
+`list_zones`. Record set, change and batch change IDs must still be UUIDs.
+
 Each tool carries MCP annotations (`readOnlyHint`, `destructiveHint`,
 `openWorldHint`), so clients can treat read and write tools differently, for
 example by auto-approving reads only.
@@ -28,6 +34,7 @@ example by auto-approving reads only.
 | `get_group` | `id` | `GET /groups/{id}` |
 | `list_group_members` | `group_id`, `start_from?`, `max_items?` | `GET /groups/{id}/members` |
 | `get_user` | `user` (ID or user name) | `GET /users/{id}` |
+| `wait_for_change` | `kind`, then by kind: `zone_id`, `record_set_id`, `change_id` or `batch_change_id`; `timeout_seconds?` (default 60, max 300) | Polls the change; see below |
 
 Pagination: list responses include `nextId` when there are more results. Pass
 it back as `start_from`.
@@ -130,10 +137,24 @@ Read-only helpers that are always available: `list_deleted_zones`
    - the client has no elicitation support → `auto` continues (relying on the client's
      tool approval prompt), while `elicit` refuses.
 3. Removes the token (each token can be used once) and makes the signed API call.
-4. Returns the VinylDNS response and how to follow it up. Record set changes are
-   asynchronous: poll `get_record_set_change` until the status is `Complete` or
-   `Failed`. Right after submission it can return 404 for a few seconds while
-   the change is queued.
+4. Returns the VinylDNS response and how to follow it up. Changes are
+   asynchronous: call `wait_for_change` to wait for the result.
+
+### `wait_for_change`
+
+Waits for an asynchronous change to finish, so the model doesn't write its own
+polling loop. Polls start 0.5 s apart and back off to every 5 s.
+
+| `kind` | Needs | Finished when |
+|---|---|---|
+| `record_set_change` | `zone_id` (ID or name), `record_set_id`, `change_id` (from `confirm_change`'s result) | status is `Complete` or `Failed`. A 404 right after submission means "still queued". |
+| `batch_change` | `batch_change_id` | status is no longer `PendingProcessing`: `Complete`, `Failed`, `PartialFailure`, `PendingReview` (waiting for an administrator), `Scheduled`, `Rejected` or `Cancelled` |
+| `zone_active` | `zone_id` (ID or name) | the zone's status is `Active` (after connect, update, sync or an ACL change) |
+| `zone_deleted` | `zone_id` (the **ID**: a deleted zone's name no longer resolves) | VinylDNS no longer returns the zone |
+
+It returns `done`, the final `status`, `waited_seconds`, `polls` and the latest
+object (`result`). If `timeout_seconds` passes first, it returns the latest state
+with `done: false` instead of an error; call it again to keep waiting.
 
 ### Record data formats
 

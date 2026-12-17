@@ -76,7 +76,7 @@ pub struct ListZonesParams {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct GetZoneParams {
-    /// Zone ID (UUID). Provide this or `zone_name`.
+    /// Zone ID (UUID) or zone name. Provide this or `zone_name`.
     #[serde(default)]
     pub zone_id: Option<String>,
     /// Zone name, e.g. `example.com.`. Provide this or `zone_id`.
@@ -86,7 +86,7 @@ pub struct GetZoneParams {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ZonePageParams {
-    /// Zone ID (UUID).
+    /// Zone ID (UUID) or zone name, e.g. `example.com.`.
     pub zone_id: String,
     /// Pagination cursor from the previous response (`nextId`).
     #[serde(default)]
@@ -98,7 +98,7 @@ pub struct ZonePageParams {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ListRecordSetsParams {
-    /// Zone ID (UUID).
+    /// Zone ID (UUID) or zone name, e.g. `example.com.`.
     pub zone_id: String,
     /// Record name filter (supports `*` wildcard).
     #[serde(default)]
@@ -141,7 +141,7 @@ pub struct SearchRecordSetsParams {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RecordSetRef {
-    /// Zone ID (UUID).
+    /// Zone ID (UUID) or zone name, e.g. `example.com.`.
     pub zone_id: String,
     /// Record set ID (UUID).
     pub record_set_id: String,
@@ -149,7 +149,7 @@ pub struct RecordSetRef {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RecordSetChangeRef {
-    /// Zone ID (UUID).
+    /// Zone ID (UUID) or zone name, e.g. `example.com.`.
     pub zone_id: String,
     /// Record set ID (UUID).
     pub record_set_id: String,
@@ -224,7 +224,7 @@ pub struct GetUserParams {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct PlanCreateRecordSetParams {
-    /// Zone ID (UUID) to create the record set in.
+    /// Zone ID (UUID) or zone name, e.g. `example.com.`.
     pub zone_id: String,
     /// Record name relative to the zone (e.g. `www`), or `@`/the zone name for the apex.
     pub name: String,
@@ -243,7 +243,7 @@ pub struct PlanCreateRecordSetParams {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct PlanUpdateRecordSetParams {
-    /// Zone ID (UUID).
+    /// Zone ID (UUID) or zone name, e.g. `example.com.`.
     pub zone_id: String,
     /// Record set ID (UUID) to update.
     pub record_set_id: String,
@@ -360,6 +360,26 @@ macro_rules! api {
     };
 }
 
+/// Resolves a `zone_id` argument (a zone UUID or a zone name) to the zone's ID,
+/// or returns the tool error from the enclosing function.
+macro_rules! zone {
+    ($self:ident, $zone:expr) => {
+        match $self.resolve_zone($zone).await {
+            Ok(id) => id,
+            Err(result) => return result,
+        }
+    };
+}
+
+/// True for a VinylDNS resource ID (a UUID such as `2467dc05-68eb-4498-a9d5-78d24bb0893c`).
+fn looks_like_uuid(s: &str) -> bool {
+    s.len() == 36
+        && s.char_indices().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
 fn num(v: Option<u32>) -> Option<String> {
     v.map(|n| n.to_string())
 }
@@ -424,6 +444,7 @@ fn validate_ttl(ttl: i64) -> Result<(), String> {
 
 mod admin;
 mod dns_check;
+mod wait;
 
 /// Fully qualified name of a record within a zone, for previews.
 fn fqdn(name: &str, zone_name: &str) -> String {
@@ -444,7 +465,7 @@ fn fqdn(name: &str, zone_name: &str) -> String {
 #[tool_router]
 impl VinylDnsServer {
     pub fn new(config: &Config, client: VinylDnsClient) -> Self {
-        let mut tool_router = Self::tool_router() + Self::admin_router() + Self::dns_router();
+        let mut tool_router = Self::tool_router() + Self::admin_router() + Self::dns_router() + Self::wait_router();
         if !config.enable_writes {
             for name in WRITE_TOOLS {
                 tool_router.remove_route(name);
@@ -514,7 +535,11 @@ impl VinylDnsServer {
     )]
     async fn get_zone(&self, Parameters(p): Parameters<GetZoneParams>) -> ToolResult {
         let path = match (p.zone_id, p.zone_name) {
-            (Some(id), _) => format!("zones/{}", segment(&id)),
+            (Some(id), _) if looks_like_uuid(id.trim()) => format!("zones/{}", segment(id.trim())),
+            (Some(name), _) => format!(
+                "zones/name/{}",
+                segment(&format!("{}.", name.trim().trim_end_matches('.')))
+            ),
             (None, Some(name)) => format!("zones/name/{}", segment(&name)),
             (None, None) => return tool_error("provide zone_id or zone_name"),
         };
@@ -525,7 +550,8 @@ impl VinylDnsServer {
         description = "List the change history of a zone's settings (create/update/sync/delete of the zone itself).",
         annotations(title = "List zone changes", read_only_hint = true, open_world_hint = true)
     )]
-    async fn list_zone_changes(&self, Parameters(p): Parameters<ZonePageParams>) -> ToolResult {
+    async fn list_zone_changes(&self, Parameters(mut p): Parameters<ZonePageParams>) -> ToolResult {
+        p.zone_id = zone!(self, &p.zone_id);
         let path = format!("zones/{}/changes", segment(&p.zone_id));
         ok_json(api!(
             self.client
@@ -538,7 +564,8 @@ impl VinylDnsServer {
         description = "List record sets in a zone, optionally filtered by name, type, or owner group.",
         annotations(title = "List record sets", read_only_hint = true, open_world_hint = true)
     )]
-    async fn list_record_sets(&self, Parameters(p): Parameters<ListRecordSetsParams>) -> ToolResult {
+    async fn list_record_sets(&self, Parameters(mut p): Parameters<ListRecordSetsParams>) -> ToolResult {
+        p.zone_id = zone!(self, &p.zone_id);
         let path = format!("zones/{}/recordsets", segment(&p.zone_id));
         ok_json(api!(
             self.client
@@ -582,7 +609,8 @@ impl VinylDnsServer {
         description = "Get one record set by zone ID and record set ID.",
         annotations(title = "Get record set", read_only_hint = true, open_world_hint = true)
     )]
-    async fn get_record_set(&self, Parameters(p): Parameters<RecordSetRef>) -> ToolResult {
+    async fn get_record_set(&self, Parameters(mut p): Parameters<RecordSetRef>) -> ToolResult {
+        p.zone_id = zone!(self, &p.zone_id);
         let path = format!("zones/{}/recordsets/{}", segment(&p.zone_id), segment(&p.record_set_id));
         ok_json(api!(self.client.get(&path, &[]).await))
     }
@@ -592,7 +620,8 @@ impl VinylDnsServer {
                        A 404 shortly after submission means the change is still queued; retry after a few seconds.",
         annotations(title = "Get record set change", read_only_hint = true, open_world_hint = true)
     )]
-    async fn get_record_set_change(&self, Parameters(p): Parameters<RecordSetChangeRef>) -> ToolResult {
+    async fn get_record_set_change(&self, Parameters(mut p): Parameters<RecordSetChangeRef>) -> ToolResult {
+        p.zone_id = zone!(self, &p.zone_id);
         let path = format!(
             "zones/{}/recordsets/{}/changes/{}",
             segment(&p.zone_id),
@@ -606,7 +635,8 @@ impl VinylDnsServer {
         description = "List recent record set changes in a zone (an audit trail: who changed what, when, and the outcome).",
         annotations(title = "List record set changes", read_only_hint = true, open_world_hint = true)
     )]
-    async fn list_record_set_changes(&self, Parameters(p): Parameters<ZonePageParams>) -> ToolResult {
+    async fn list_record_set_changes(&self, Parameters(mut p): Parameters<ZonePageParams>) -> ToolResult {
+        p.zone_id = zone!(self, &p.zone_id);
         let path = format!("zones/{}/recordsetchanges", segment(&p.zone_id));
         ok_json(api!(
             self.client
@@ -711,7 +741,8 @@ impl VinylDnsServer {
             open_world_hint = true
         )
     )]
-    async fn plan_create_record_set(&self, Parameters(p): Parameters<PlanCreateRecordSetParams>) -> ToolResult {
+    async fn plan_create_record_set(&self, Parameters(mut p): Parameters<PlanCreateRecordSetParams>) -> ToolResult {
+        p.zone_id = zone!(self, &p.zone_id);
         let record_type = match normalize_type(&p.record_type) {
             Ok(t) => t,
             Err(e) => return tool_error(e),
@@ -794,7 +825,8 @@ impl VinylDnsServer {
             open_world_hint = true
         )
     )]
-    async fn plan_update_record_set(&self, Parameters(p): Parameters<PlanUpdateRecordSetParams>) -> ToolResult {
+    async fn plan_update_record_set(&self, Parameters(mut p): Parameters<PlanUpdateRecordSetParams>) -> ToolResult {
+        p.zone_id = zone!(self, &p.zone_id);
         if p.ttl.is_none() && p.records.is_none() && p.owner_group_id.is_none() {
             return tool_error("nothing to change: provide ttl, records, and/or owner_group_id");
         }
@@ -869,7 +901,8 @@ impl VinylDnsServer {
             open_world_hint = true
         )
     )]
-    async fn plan_delete_record_set(&self, Parameters(p): Parameters<RecordSetRef>) -> ToolResult {
+    async fn plan_delete_record_set(&self, Parameters(mut p): Parameters<RecordSetRef>) -> ToolResult {
+        p.zone_id = zone!(self, &p.zone_id);
         let path = format!("zones/{}/recordsets/{}", segment(&p.zone_id), segment(&p.record_set_id));
         let current = api!(self.client.get(&path, &[]).await);
         let rs = current.get("recordSet").cloned().unwrap_or(Value::Null);
@@ -1090,6 +1123,32 @@ impl VinylDnsServer {
 }
 
 impl VinylDnsServer {
+    /// Accepts a zone ID or a zone name (with or without the trailing dot) and
+    /// returns the zone ID. Names are looked up with `GET /zones/name/{name}`.
+    async fn resolve_zone(&self, zone: &str) -> Result<String, ToolResult> {
+        let zone = zone.trim();
+        if zone.is_empty() {
+            return Err(tool_error(
+                "zone_id is empty: give a zone ID or a zone name such as example.com.",
+            ));
+        }
+        if looks_like_uuid(zone) {
+            return Ok(zone.to_string());
+        }
+        let name = format!("{}.", zone.trim_end_matches('.'));
+        match self.client.get(&format!("zones/name/{}", segment(&name)), &[]).await {
+            Ok(v) => v
+                .pointer("/zone/id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .ok_or_else(|| tool_error(format!("unexpected VinylDNS response when looking up zone {name}"))),
+            Err(e) if e.status().map(|s| s.as_u16()) == Some(404) => Err(tool_error(format!(
+                "no zone named {name} is visible to this user; check the name with list_zones"
+            ))),
+            Err(e) => Err(api_error(e)),
+        }
+    }
+
     fn store_plan(&self, action: PlannedAction, summary: String, preview: Value) -> ToolResult {
         match self.pending.insert(action, summary, preview) {
             Ok(change) => ok_json(json!({
@@ -1112,7 +1171,7 @@ impl VinylDnsServer {
                 self.client
                     .post(&format!("zones/{}/recordsets", segment(zone_id)), &[], Some(body))
                     .await,
-                "Processing is asynchronous: poll get_record_set_change with the zone ID, recordSet.id and change id until status is Complete or Failed (it can return 404 for a few seconds while the change is queued).",
+                "Processing is asynchronous: call wait_for_change with kind record_set_change, this zone, recordSet.id and this change's id.",
             ),
             PlannedAction::UpdateRecordSet {
                 zone_id,
@@ -1125,7 +1184,7 @@ impl VinylDnsServer {
                         body,
                     )
                     .await,
-                "Processing is asynchronous: poll get_record_set_change until status is Complete or Failed (it can return 404 for a few seconds while the change is queued).",
+                "Processing is asynchronous: call wait_for_change with kind record_set_change, this zone, recordSet.id and this change's id.",
             ),
             PlannedAction::DeleteRecordSet { zone_id, record_set_id } => (
                 self.client
@@ -1134,7 +1193,7 @@ impl VinylDnsServer {
                         None,
                     )
                     .await,
-                "Processing is asynchronous: poll get_record_set_change until status is Complete or Failed (it can return 404 for a few seconds while the change is queued).",
+                "Processing is asynchronous: call wait_for_change with kind record_set_change, this zone, recordSet.id and this change's id.",
             ),
             PlannedAction::SubmitBatchChange {
                 body,
@@ -1147,7 +1206,7 @@ impl VinylDnsServer {
                         Some(body),
                     )
                     .await,
-                "Use get_batch_change with the returned id to follow progress. Status PendingReview means an administrator must approve it.",
+                "Call wait_for_change with kind batch_change and the returned id. Status PendingReview means an administrator must approve it.",
             ),
             PlannedAction::CancelBatchChange { batch_change_id } => (
                 self.client
@@ -1193,9 +1252,9 @@ impl ServerHandler for VinylDnsServer {
                     .with_description("Manage DNS zones, records and batch changes in VinylDNS"),
             )
             .with_instructions(format!(
-                "Tools for the VinylDNS DNS management API. Zone and record set IDs are UUIDs: find them with \
-                 list_zones / get_zone (by name) and list_record_sets / search_record_sets. Record changes are \
-                 processed asynchronously. To verify that VinylDNS matches what DNS actually serves, use \
+                "Tools for the VinylDNS DNS management API. Wherever a tool takes zone_id, a zone name such as example.com. works too. Record set IDs \
+                 are UUIDs: find them with list_record_sets / search_record_sets. Changes are processed \
+                 asynchronously: wait_for_change waits for them to finish. To verify that VinylDNS matches what DNS actually serves, use \
                  check_record_set_dns or check_zone_dns. {mode}"
             ))
     }
@@ -1204,6 +1263,16 @@ impl ServerHandler for VinylDnsServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uuids_are_told_apart_from_zone_names() {
+        assert!(looks_like_uuid("2467dc05-68eb-4498-a9d5-78d24bb0893c"));
+        assert!(looks_like_uuid("2467DC05-68EB-4498-A9D5-78D24BB0893C"));
+        assert!(!looks_like_uuid("example.com."));
+        assert!(!looks_like_uuid("2467dc05-68eb-4498-a9d5-78d24bb0893"));
+        assert!(!looks_like_uuid("2467dc05x68eb-4498-a9d5-78d24bb0893c"));
+        assert!(!looks_like_uuid("gggggggg-68eb-4498-a9d5-78d24bb0893c"));
+    }
 
     #[test]
     fn fqdn_handles_relative_absolute_and_apex() {
