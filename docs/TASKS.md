@@ -16,6 +16,7 @@ When a task finishes, its stage is set to **Completed** and the date is recorded
 | 2026-10-08 | PR #2 (admin and zone tools) merged; DNS cross-check implemented (task 23) |
 | 2026-10-08 | PR #3 (DNS cross-check) merged; v0.2.0 release prepared; HTTP transport moved to v0.3.0 |
 | 2026-11-14 | **v0.2.0 released**: 5 prebuilt binaries, `SHA256SUMS.txt` and provenance attestations; first release workflow run passed on the first attempt |
+| 2026-12-17 | v0.3.0 scope extended: tasks 26-33 added alongside the HTTP transport (22) |
 
 ## Tasks
 
@@ -54,3 +55,11 @@ When a task finishes, its stage is set to **Completed** and the date is recorded
 | 23a | Prefer IPv4 nameserver addresses (found while testing: IPv6-first failed on IPv4-only hosts) | Completed | 2026-10-08 |
 | 24 | Optional: publish to crates.io and MCP registries | Waiting | |
 | 25 | Optional: offer the server upstream to the VinylDNS project | Waiting | |
+| 26 | v0.3.0: accept zone names wherever a zone ID is taken (looked up automatically); fewer ID mix-ups, especially for small local models | Waiting (scheduled for v0.3.0) | |
+| 27 | v0.3.0: `wait_for_change` tool: poll a record set or batch change until Complete or Failed, instead of the model looping itself | Waiting (scheduled for v0.3.0) | |
+| 28 | v0.3.0: tool allowlist setting (`VINYLDNS_MCP_TOOLS=...`): register only the tools a given agent needs | Waiting (scheduled for v0.3.0) | |
+| 29 | v0.3.0: local policy file: allowed zones, record types, TTL bounds and maximum changes per confirmation, plus read-only zone allowlists, on top of VinylDNS permissions | Waiting (scheduled for v0.3.0) | |
+| 30 | v0.3.0: run the live quickstart smoke tests (records, admin, DNS) in CI on every pull request | Waiting (scheduled for v0.3.0) | |
+| 31 | v0.3.0: `cargo audit` / `cargo deny` in CI and Dependabot for dependency and GitHub Actions updates | Waiting (scheduled for v0.3.0) | |
+| 32 | v0.3.0: forward/reverse consistency check (A/AAAA records without a matching PTR, PTRs that don't resolve back) | Waiting (scheduled for v0.3.0) | |
+| 33 | v0.3.0: lame delegation check (NS records pointing at servers that don't answer authoritatively) | Waiting (scheduled for v0.3.0) | |

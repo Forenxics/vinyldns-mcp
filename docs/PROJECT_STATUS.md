@@ -44,12 +44,20 @@ _Updated at the end of every working session._
 ### Next steps
 1. Owner: create tag `v0.1.0` on commit `b88d355` (task 16c), so the changelog's 0.1.0 link works.
 2. Try the released binary in Claude Code or Claude Desktop with a real user (task 17).
-3. v0.3.0: HTTP transport (task 22). This needs a per-user authentication design.
+3. v0.3.0, in suggested order:
+   - zone names instead of IDs and `wait_for_change` (tasks 26, 27): cheap, and the biggest gain
+     in reliability for agents;
+   - tool allowlist and local policy file (28, 29): safe delegation, which the shared HTTP
+     transport will need anyway;
+   - live smoke tests and `cargo audit` in CI (30, 31): protect everything else;
+   - forward/reverse and lame-delegation checks (32, 33);
+   - HTTP transport (22), which needs a per-user authentication design.
 
 ### Decisions
 - Private repository `Forenxics/vinyldns-mcp`.
 - SemVer and Keep a Changelog.
 - v0.2.0 scope: tasks 16, 19, 20, 23. The HTTP transport (22) moved to v0.3.0 on 2026-10-08.
+- v0.3.0 scope (agreed 2026-12-17): tasks 22 and 26-33.
 - DNS cross-check queries authoritative servers directly (not the system resolver), so caches cannot hide drift.
 
 ### Known limitations
