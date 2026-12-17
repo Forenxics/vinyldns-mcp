@@ -18,6 +18,7 @@ When a task finishes, its stage is set to **Completed** and the date is recorded
 | 2026-11-14 | **v0.2.0 released**: 5 prebuilt binaries, `SHA256SUMS.txt` and provenance attestations; first release workflow run passed on the first attempt |
 | 2026-12-17 | v0.3.0 scope extended: tasks 26-33 added alongside the HTTP transport (22) |
 | 2026-12-17 | Backlog: tasks 34-49 added as optional, unscheduled ideas |
+| 2026-12-17 | PR #7 (tasks 26, 27) merged; twin review adopted for all work (`CLAUDE.md`); first twin review led to the `zone_change` redesign |
 
 ## Tasks
 
@@ -56,8 +57,8 @@ When a task finishes, its stage is set to **Completed** and the date is recorded
 | 23a | Prefer IPv4 nameserver addresses (found while testing: IPv6-first failed on IPv4-only hosts) | Completed | 2026-10-08 |
 | 24 | Optional: publish to crates.io and MCP registries | Waiting | |
 | 25 | Optional: offer the server upstream to the VinylDNS project | Waiting | |
-| 26 | v0.3.0: accept zone names wherever a zone ID is taken (looked up automatically); fewer ID mix-ups, especially for small local models | Testing (unit, end-to-end and live tests; awaiting PR and CI) | |
-| 27 | v0.3.0: `wait_for_change` tool: poll a record set or batch change until Complete or Failed, instead of the model looping itself | Testing (unit, end-to-end and live tests; awaiting PR and CI) | |
+| 26 | v0.3.0: accept zone names wherever a zone ID is taken (looked up automatically); fewer ID mix-ups, especially for small local models | Completed | 2026-12-17 |
+| 27 | v0.3.0: `wait_for_change` tool: poll a record set or batch change until Complete or Failed, instead of the model looping itself | Testing (reworked after the twin review: `zone_change`, retries, outcome, progress; awaiting PR and CI) | |
 | 28 | v0.3.0: tool allowlist setting (`VINYLDNS_MCP_TOOLS=...`): register only the tools a given agent needs | Waiting (scheduled for v0.3.0) | |
 | 29 | v0.3.0: local policy file: allowed zones, record types, TTL bounds and maximum changes per confirmation, plus read-only zone allowlists, on top of VinylDNS permissions | Waiting (scheduled for v0.3.0) | |
 | 30 | v0.3.0: run the live quickstart smoke tests (records, admin, DNS) in CI on every pull request | Waiting (scheduled for v0.3.0) | |
@@ -80,3 +81,5 @@ When a task finishes, its stage is set to **Completed** and the date is recorded
 | 47 | Optional: Fuzz tests for request signing and record canonicalization | Waiting (backlog, unscheduled) | |
 | 48 | Optional: SBOM (software bill of materials) attached to each release | Waiting (backlog, unscheduled) | |
 | 49 | Optional: Signed and notarized macOS and Windows binaries (needs paid Apple and Windows signing certificates) | Waiting (backlog, unscheduled) | |
+| 50 | Process: twin review for all work, written into `CLAUDE.md` | Testing (awaiting PR) | |
+| 51 | Verify zone names with `/` (classless reverse zones) and mixed case against a real VinylDNS | Waiting (backlog, unscheduled) | |

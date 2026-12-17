@@ -2,26 +2,41 @@
 
 _Updated at the end of every working session._
 
-## Current state: v0.2.0 released; v0.3.0 in progress (tasks 26 and 27 awaiting review)
+## Current state: v0.2.0 released; v0.3.0 in progress (task 26 done; task 27 reworked after twin review, awaiting PR)
 
-**Last session: 2026-12-17 (session 6: v0.3.0 plan, zone names, wait_for_change)**
+**Last session: 2026-12-17 (session 6: v0.3.0 plan, zone names, wait_for_change, twin review)**
 
 ### Done this session
 - Agreed the v0.3.0 plan (tasks 22, 26-33) and backlog (34-49); merged as PR #6. GitHub's
-  macOS job couldn't get a runner, so the macOS checks were run on a NoMac Mac instead (all
-  passed, cost $0.09) before merging.
-- Task 26: zone names work wherever a tool takes `zone_id`. They are resolved with
-  `GET /zones/name/{name}`, and plans store the UUID. Test fixtures now use UUID zone IDs.
-- Task 27: `wait_for_change` (record set change, batch change, zone_active, zone_deleted),
-  with backoff and a timeout that returns `done: false`. Follow-up hints point to it.
-- Bug found by live testing and fixed: `zone_active` by name failed right after a connect,
-  because the name isn't known yet. It now polls by name and treats 404 as "not ready yet".
-- Tests: 72 pass, 15 of them new (9 end-to-end, 6 unit).
-  Clippy is clean, the build works on Rust 1.89, and actionlint passes.
-  - Live against the VinylDNS 0.20.2 quickstart: the record, admin and DNS smoke tests pass,
-    now using zone names and `wait_for_change` (2 polls, about 1 s, per record change).
-  - Connect `dummy.` → `zone_active` by name: 2 polls. Delete → `zone_deleted` by ID: 1 poll,
-    and the zone was confirmed gone.
+  macOS job couldn't get a runner, so the macOS checks were run on a NoMac Mac instead
+  ($0.09) before merging.
+- Tasks 26 and 27 (zone names for `zone_id`, `wait_for_change`) merged as PR #7.
+- **New process (owner's instruction): twin review for all work**, written into `CLAUDE.md`.
+  First twin review, of PR #7:
+  - Accepted, each verified in the VinylDNS source:
+    - `zone_active` reported done straight after an update or sync (an update never sets
+      Syncing, and a failed sync puts the zone back to Active). It was replaced by
+      `zone_change`, which waits on the zone change itself.
+    - Transient errors ended a wait; they are now retried.
+    - A timeout where the change was never found now says the IDs may be wrong.
+    - The unknown-zone message was wrong (the name lookup has no access check).
+    - The 60 s default timeout matched common client timeouts; it is now 30 s, with
+      progress notifications.
+    - A batch at PendingReview read as "done"; results now include an `outcome` field.
+  - Rejected, and the twin conceded: falling back to treating non-UUIDs as IDs (VinylDNS
+    always creates UUIDs) and a hidden `zone` alias (not discoverable in the schema).
+  - The twin then corrected my plan: VinylDNS's failed-changes endpoint can't show a failed
+    connect (it joins on the zone table), and a processed delete removes the zone's change
+    history. So deletes keep `zone_deleted`.
+  - Open: zone names with `/` and mixed case are allowed by VinylDNS but unverified
+    (task 51).
+- Tests: 85 pass. Clippy is clean and the build works on Rust 1.89.
+  - Twin's final check found one must-fix, now fixed: after a transient error the wait skipped
+    its deadline check, and a hanging poll could overrun the timeout. Each poll is now limited
+    to the remaining time.
+  - Live (VinylDNS 0.20.2): `zone_change` after a connect (by name), an update (the new email
+    was confirmed applied) and an ACL rule; `zone_deleted` after a delete. All three smoke
+    tests pass.
 
 ### Earlier (session 5: v0.2.0 release)
 - v0.2.0 published with 5 binaries and checksums; the first release workflow run passed.
@@ -55,7 +70,8 @@ _Updated at the end of every working session._
 1. Owner: create tag `v0.1.0` on commit `b88d355` (task 16c), so the changelog's 0.1.0 link works.
 2. Try the released binary in Claude Code or Claude Desktop with a real user (task 17).
 3. v0.3.0, in suggested order:
-   - zone names instead of IDs and `wait_for_change` (tasks 26, 27): done, awaiting PR review;
+   - zone names instead of IDs (task 26): done. `wait_for_change` (task 27): reworked after the
+     twin review, awaiting PR;
    - tool allowlist and local policy file (28, 29): safe delegation, which the shared HTTP
      transport will need anyway;
    - live smoke tests and `cargo audit` in CI (30, 31): protect everything else;

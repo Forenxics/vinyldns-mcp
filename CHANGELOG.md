@@ -10,14 +10,24 @@ All notable changes to this project are documented here. The format follows
 - Zone names work wherever a tool takes `zone_id` (`example.com` or `example.com.`). They are
   looked up with `GET /zones/name/{name}`, and plans store the resolved zone ID.
 - `wait_for_change` tool (read-only). It waits for a record set change, a batch change, a zone
-  becoming Active or a zone being deleted, with backoff from 0.5 s to 5 s and a timeout
-  (default 60 s, max 300 s). On timeout it returns the latest state with `done: false`.
-  `confirm_change` now points to it in its follow-up hints. `zone_active` accepts a zone name
-  even right after a connect, when VinylDNS doesn't know the name yet; `zone_deleted` needs the
-  zone ID.
+  change (connect, update, sync, ACL rule) or a zone delete, with backoff from 0.5 s to 5 s and
+  a timeout (default 30 s, max 300 s). The result includes an `outcome` (applied, failed,
+  partially_applied, not_applied, needs_action). On timeout it returns the latest state with
+  `done: false`. It retries transient errors (network, 5xx, 429; gives up after 3 in a row)
+  and sends progress notifications when the client provides a progress token.
+  `confirm_change` points to it in its follow-up hints.
 
 ### Changed
 - End-to-end test fixtures use UUID zone IDs, since non-UUID values are now treated as names.
+- Twin review of the zone-name and `wait_for_change` work (see `CLAUDE.md`):
+  - zone work is now followed through the zone change (`zone_change`) instead of the zone's
+    status (`zone_active` was removed before release: an update never sets Syncing, and a
+    failed sync puts the zone back to Active);
+  - the default wait was shortened from 60 s to 30 s, to stay under common client timeouts;
+  - an unknown zone name now says it doesn't exist (the name lookup has no access check).
+
+### Added (process)
+- `CLAUDE.md`: working agreement, including the twin review required for all work.
 
 ## [0.2.0] - 2026-10-08
 

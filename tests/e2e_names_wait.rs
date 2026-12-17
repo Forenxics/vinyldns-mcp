@@ -152,6 +152,7 @@ async fn wait_for_record_set_change_until_complete() {
     );
     assert_eq!(out["done"], true);
     assert_eq!(out["status"], "Complete");
+    assert_eq!(out["outcome"], "applied");
     assert_eq!(out["polls"], 3);
 }
 
@@ -187,6 +188,7 @@ async fn wait_for_batch_change_stops_at_pending_review() {
     );
     assert_eq!(out["done"], true);
     assert_eq!(out["status"], "PendingReview");
+    assert_eq!(out["outcome"], "needs_action");
 }
 
 #[tokio::test]
@@ -255,30 +257,45 @@ async fn wait_reports_missing_arguments() {
     assert!(api.received_requests().await.unwrap().is_empty());
 }
 
+/// Mounts responses for `path` that are served in order; the last one repeats.
+async fn sequence(api: &MockServer, path_str: &str, responses: Vec<ResponseTemplate>) {
+    let n = responses.len();
+    for (i, r) in responses.into_iter().enumerate() {
+        let mock = Mock::given(method("GET"))
+            .and(path(path_str))
+            .respond_with(r)
+            .with_priority((i + 1) as u8);
+        let mock = if i + 1 < n { mock.up_to_n_times(1) } else { mock };
+        mock.mount(api).await;
+    }
+}
+
+fn changes(status: &str) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({ "zoneId": ZONE, "zoneChanges": [
+        { "id": "zc-old", "status": "Synced", "changeType": "Create" },
+        { "id": "zc-1", "status": status, "changeType": "Update" }
+    ]}))
+}
+
 #[tokio::test]
-async fn wait_for_zone_active_by_name_tolerates_a_zone_that_is_not_there_yet() {
+async fn zone_change_after_connect_by_name_waits_for_the_zone_to_appear() {
     let api = MockServer::start().await;
-    // Right after a connect the name is unknown (404), then Syncing, then Active.
-    Mock::given(method("GET"))
-        .and(path("/zones/name/new.example."))
-        .respond_with(ResponseTemplate::new(404))
-        .up_to_n_times(1)
-        .with_priority(1)
-        .mount(&api)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/zones/name/new.example."))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "zone": { "id": ZONE, "status": "Syncing" } })))
-        .up_to_n_times(1)
-        .with_priority(2)
-        .mount(&api)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/zones/name/new.example."))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "zone": { "id": ZONE, "status": "Active" } })))
-        .with_priority(3)
-        .mount(&api)
-        .await;
+    // The new zone's name 404s until VinylDNS processes the connect.
+    sequence(
+        &api,
+        "/zones/name/new.example.",
+        vec![
+            ResponseTemplate::new(404),
+            ResponseTemplate::new(200).set_body_json(json!({ "zone": { "id": ZONE, "name": "new.example." } })),
+        ],
+    )
+    .await;
+    sequence(
+        &api,
+        &format!("/zones/{ZONE}/changes"),
+        vec![changes("Pending"), changes("Synced")],
+    )
+    .await;
     let client = connect(
         config(&api, false, ConfirmationMode::Auto),
         TestClient { elicit_answer: None },
@@ -288,11 +305,323 @@ async fn wait_for_zone_active_by_name_tolerates_a_zone_that_is_not_there_yet() {
         &call(
             &client,
             "wait_for_change",
-            json!({ "kind": "zone_active", "zone_id": "new.example" }),
+            json!({ "kind": "zone_change", "zone_id": "new.example", "change_id": "zc-1" }),
+        )
+        .await,
+    );
+    assert_eq!(out["done"], true, "{out:#}");
+    assert_eq!(out["status"], "Synced");
+    assert_eq!(out["outcome"], "applied");
+    assert_eq!(out["polls"], 3);
+}
+
+#[tokio::test]
+async fn zone_change_does_not_finish_early_after_an_update() {
+    // The zone stays Active throughout an update; only the change shows progress.
+    let api = MockServer::start().await;
+    sequence(
+        &api,
+        &format!("/zones/{ZONE}/changes"),
+        vec![changes("Pending"), changes("Pending"), changes("Synced")],
+    )
+    .await;
+    let client = connect(
+        config(&api, false, ConfirmationMode::Auto),
+        TestClient { elicit_answer: None },
+    )
+    .await;
+    let out = json_of(
+        &call(
+            &client,
+            "wait_for_change",
+            json!({ "kind": "zone_change", "zone_id": ZONE, "change_id": "zc-1" }),
+        )
+        .await,
+    );
+    assert_eq!(out["status"], "Synced");
+    assert_eq!(out["polls"], 3);
+}
+
+#[tokio::test]
+async fn failed_sync_is_reported_as_failed() {
+    // VinylDNS puts the zone back to Active after a failed sync; the change says Failed.
+    let api = MockServer::start().await;
+    sequence(&api, &format!("/zones/{ZONE}/changes"), vec![changes("Failed")]).await;
+    let client = connect(
+        config(&api, false, ConfirmationMode::Auto),
+        TestClient { elicit_answer: None },
+    )
+    .await;
+    let out = json_of(
+        &call(
+            &client,
+            "wait_for_change",
+            json!({ "kind": "zone_change", "zone_id": ZONE, "change_id": "zc-1" }),
         )
         .await,
     );
     assert_eq!(out["done"], true);
-    assert_eq!(out["status"], "Active");
+    assert_eq!(out["status"], "Failed");
+    assert_eq!(out["outcome"], "failed");
+}
+
+#[tokio::test]
+async fn zone_change_on_a_delete_finishes_when_the_zone_disappears() {
+    let api = MockServer::start().await;
+    sequence(
+        &api,
+        &format!("/zones/{ZONE}/changes"),
+        vec![changes("Pending"), ResponseTemplate::new(404)],
+    )
+    .await;
+    let client = connect(
+        config(&api, false, ConfirmationMode::Auto),
+        TestClient { elicit_answer: None },
+    )
+    .await;
+    let out = json_of(
+        &call(
+            &client,
+            "wait_for_change",
+            json!({ "kind": "zone_change", "zone_id": ZONE, "change_id": "zc-1" }),
+        )
+        .await,
+    );
+    assert_eq!(out["done"], true);
+    assert_eq!(out["status"], "ZoneDeleted");
+    assert!(out["result"]["note"].as_str().unwrap().contains("deleted"));
+}
+
+#[tokio::test]
+async fn transient_errors_are_retried() {
+    let api = MockServer::start().await;
+    sequence(
+        &api,
+        "/zones/batchrecordchanges/bc3",
+        vec![
+            ResponseTemplate::new(503),
+            ResponseTemplate::new(502),
+            ResponseTemplate::new(200).set_body_json(json!({ "id": "bc3", "status": "Complete" })),
+        ],
+    )
+    .await;
+    let client = connect(
+        config(&api, false, ConfirmationMode::Auto),
+        TestClient { elicit_answer: None },
+    )
+    .await;
+    let out = json_of(
+        &call(
+            &client,
+            "wait_for_change",
+            json!({ "kind": "batch_change", "batch_change_id": "bc3" }),
+        )
+        .await,
+    );
+    assert_eq!(out["status"], "Complete");
     assert_eq!(out["polls"], 3);
+}
+
+#[tokio::test]
+async fn three_transient_errors_in_a_row_give_up() {
+    let api = MockServer::start().await;
+    sequence(&api, "/zones/batchrecordchanges/bc4", vec![ResponseTemplate::new(503)]).await;
+    let client = connect(
+        config(&api, false, ConfirmationMode::Auto),
+        TestClient { elicit_answer: None },
+    )
+    .await;
+    let result = call(
+        &client,
+        "wait_for_change",
+        json!({ "kind": "batch_change", "batch_change_id": "bc4" }),
+    )
+    .await;
+    assert_eq!(result.is_error, Some(true));
+    assert!(text(&result).contains("503"));
+    assert_eq!(api.received_requests().await.unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn a_change_that_is_never_found_says_the_ids_may_be_wrong() {
+    let api = MockServer::start().await;
+    sequence(
+        &api,
+        &format!("/zones/{ZONE}/recordsets/rs9/changes/nope"),
+        vec![ResponseTemplate::new(404)],
+    )
+    .await;
+    let client = connect(
+        config(&api, false, ConfirmationMode::Auto),
+        TestClient { elicit_answer: None },
+    )
+    .await;
+    let out = json_of(
+        &call(
+            &client,
+            "wait_for_change",
+            json!({ "kind": "record_set_change", "zone_id": ZONE, "record_set_id": "rs9", "change_id": "nope",
+                    "timeout_seconds": 1 }),
+        )
+        .await,
+    );
+    assert_eq!(out["done"], false);
+    assert_eq!(out["outcome"], "pending");
+    assert!(out["next_step"].as_str().unwrap().contains("IDs may be wrong"));
+}
+
+#[tokio::test]
+async fn zone_names_are_sent_unchanged_and_encoded() {
+    // Classless reverse zones contain "/"; names are passed through without lowercasing.
+    let api = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&api)
+        .await;
+    let client = connect(
+        config(&api, false, ConfirmationMode::Auto),
+        TestClient { elicit_answer: None },
+    )
+    .await;
+    call(
+        &client,
+        "list_record_sets",
+        json!({ "zone_id": "0/25.2.0.192.In-Addr.Arpa" }),
+    )
+    .await;
+    let requests = api.received_requests().await.unwrap();
+    assert_eq!(requests[0].url.path(), "/zones/name/0%2F25.2.0.192.In-Addr.Arpa.");
+}
+
+/// A client that counts the progress notifications it receives.
+#[derive(Clone, Default)]
+struct ProgressClient {
+    seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl rmcp::ClientHandler for ProgressClient {
+    async fn on_progress(
+        &self,
+        params: rmcp::model::ProgressNotificationParam,
+        _context: rmcp::service::NotificationContext<rmcp::RoleClient>,
+    ) {
+        self.seen.lock().unwrap().push(params.message.unwrap_or_default());
+    }
+}
+
+#[tokio::test]
+async fn progress_notifications_are_sent_when_requested() {
+    use rmcp::ServiceExt;
+    use rmcp::model::{CallToolRequestParams, NumberOrString, ProgressToken, RequestMetaObject};
+
+    let api = MockServer::start().await;
+    sequence(
+        &api,
+        "/zones/batchrecordchanges/bc5",
+        vec![
+            ResponseTemplate::new(200).set_body_json(json!({ "id": "bc5", "status": "PendingProcessing" })),
+            ResponseTemplate::new(200).set_body_json(json!({ "id": "bc5", "status": "PendingProcessing" })),
+            ResponseTemplate::new(200).set_body_json(json!({ "id": "bc5", "status": "Complete" })),
+        ],
+    )
+    .await;
+
+    let cfg = config(&api, false, ConfirmationMode::Auto);
+    let (server_io, client_io) = tokio::io::duplex(64 * 1024);
+    let server =
+        vinyldns_mcp::server::VinylDnsServer::new(&cfg, vinyldns_mcp::client::VinylDnsClient::new(&cfg).unwrap());
+    tokio::spawn(async move {
+        if let Ok(running) = server.serve(server_io).await {
+            let _ = running.waiting().await;
+        }
+    });
+    let handler = ProgressClient::default();
+    let seen = handler.seen.clone();
+    let client = handler.serve(client_io).await.unwrap();
+
+    let mut meta = RequestMetaObject::default();
+    meta.set_progress_token(ProgressToken(NumberOrString::String("wait-1".into())));
+    let mut params = CallToolRequestParams::new("wait_for_change").with_arguments(
+        json!({ "kind": "batch_change", "batch_change_id": "bc5" })
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+    params.meta = Some(meta);
+    let result = client.call_tool(params).await.unwrap();
+    assert_ne!(result.is_error, Some(true));
+
+    // Two pending polls, so two notifications (they may arrive just after the result).
+    for _ in 0..50 {
+        if seen.lock().unwrap().len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert!(seen[0].starts_with("PendingProcessing"), "{seen:?}");
+}
+
+#[tokio::test]
+async fn a_hanging_poll_cannot_overrun_the_timeout() {
+    let api = MockServer::start().await;
+    // Every poll hangs far longer than the 2 s wait allows.
+    Mock::given(method("GET"))
+        .and(path("/zones/batchrecordchanges/bc6"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "id": "bc6", "status": "PendingProcessing" }))
+                .set_delay(std::time::Duration::from_secs(20)),
+        )
+        .mount(&api)
+        .await;
+    let mut cfg = config(&api, false, ConfirmationMode::Auto);
+    cfg.http_timeout = std::time::Duration::from_secs(30);
+    let client = connect(cfg, TestClient { elicit_answer: None }).await;
+    let started = std::time::Instant::now();
+    let out = json_of(
+        &call(
+            &client,
+            "wait_for_change",
+            json!({ "kind": "batch_change", "batch_change_id": "bc6", "timeout_seconds": 2 }),
+        )
+        .await,
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(out["done"], false);
+    assert!(out["note"].as_str().unwrap().contains("did not answer in time"));
+}
+
+#[tokio::test]
+async fn transient_errors_at_the_deadline_end_the_wait_without_overrunning() {
+    let api = MockServer::start().await;
+    sequence(
+        &api,
+        "/zones/batchrecordchanges/bc7",
+        vec![
+            ResponseTemplate::new(200).set_body_json(json!({ "id": "bc7", "status": "PendingProcessing" })),
+            ResponseTemplate::new(503),
+        ],
+    )
+    .await;
+    let client = connect(
+        config(&api, false, ConfirmationMode::Auto),
+        TestClient { elicit_answer: None },
+    )
+    .await;
+    let out = json_of(
+        &call(
+            &client,
+            "wait_for_change",
+            json!({ "kind": "batch_change", "batch_change_id": "bc7", "timeout_seconds": 1 }),
+        )
+        .await,
+    );
+    assert_eq!(out["done"], false);
+    assert_eq!(out["status"], "PendingProcessing");
 }

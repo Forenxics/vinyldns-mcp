@@ -148,13 +148,37 @@ polling loop. Polls start 0.5 s apart and back off to every 5 s.
 | `kind` | Needs | Finished when |
 |---|---|---|
 | `record_set_change` | `zone_id` (ID or name), `record_set_id`, `change_id` (from `confirm_change`'s result) | status is `Complete` or `Failed`. A 404 right after submission means "still queued". |
-| `batch_change` | `batch_change_id` | status is no longer `PendingProcessing`: `Complete`, `Failed`, `PartialFailure`, `PendingReview` (waiting for an administrator), `Scheduled`, `Rejected` or `Cancelled` |
-| `zone_active` | `zone_id` (ID or name) | the zone's status is `Active` (after connect, update, sync or an ACL change) |
+| `batch_change` | `batch_change_id` | status is no longer `PendingProcessing` |
+| `zone_change` | `zone_id` (ID or name), `change_id` (the `id` of the zone change from `confirm_change`) | the zone change is `Synced` or `Failed`. Use it after a connect, update, sync or ACL rule change. |
 | `zone_deleted` | `zone_id` (the **ID**: a deleted zone's name no longer resolves) | VinylDNS no longer returns the zone |
 
-It returns `done`, the final `status`, `waited_seconds`, `polls` and the latest
-object (`result`). If `timeout_seconds` passes first, it returns the latest state
-with `done: false` instead of an error; call it again to keep waiting.
+Why zone work is followed through the *change*, not the zone's status: an update
+never sets the zone to Syncing, and a failed sync puts the zone back to Active,
+so the zone's status can't tell you when the work finished or whether it worked.
+After a connect, the zone (and its name) only exists once VinylDNS has processed
+it, so `zone_change` keeps polling through that. Deletes use `zone_deleted`,
+because a processed delete removes the zone and its change history.
+
+The result has:
+- `done`, the final `status` and `outcome`: `applied`, `failed`, `partially_applied`
+  (batch PartialFailure), `not_applied` (batch Rejected or Cancelled), or
+  `needs_action` (batch PendingReview or Scheduled);
+- `waited_seconds`, `polls`, and the latest object (`result`).
+
+If `timeout_seconds` (default 30, max 300) passes first, it returns the latest
+state with `done: false` and `outcome: "pending"` instead of an error; call it
+again to keep waiting. If the change was never found at all, the hint says the
+IDs may be wrong.
+
+Network errors, 5xx and 429 responses are retried; after 3 in a row the tool
+gives up with the error. When the client sends a progress token, the tool sends
+a progress notification on every poll, which keeps clients that reset their
+timeout on progress from cutting the call off.
+
+**Unverified:** VinylDNS accepts zone names with `/` (classless reverse zones)
+and upper-case letters. Names are passed through unchanged (with `/` encoded),
+but neither has been tested against a real VinylDNS. Whether name lookups are
+case-sensitive depends on the database's collation.
 
 ### Record data formats
 
