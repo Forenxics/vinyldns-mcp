@@ -58,6 +58,7 @@ _Updated at the end of every working session._
 - SemVer and Keep a Changelog.
 - v0.2.0 scope: tasks 16, 19, 20, 23. The HTTP transport (22) moved to v0.3.0 on 2026-10-08.
 - v0.3.0 scope (agreed 2026-12-17): tasks 22 and 26-33.
+- Backlog (added 2026-12-17): tasks 34-49 are optional and unscheduled; pick from them when planning v0.4.0 and later.
 - DNS cross-check queries authoritative servers directly (not the system resolver), so caches cannot hide drift.
 
 ### Known limitations
