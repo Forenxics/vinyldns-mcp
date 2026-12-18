@@ -64,12 +64,15 @@ pub fn config(api: &MockServer, enable_writes: bool, confirmation: ConfirmationM
         pending_ttl: Duration::from_secs(60),
         dns_nameservers: Vec::new(),
         dns_timeout: Duration::from_secs(2),
+        tools: None,
+        policy_file: None,
+        policy: Default::default(),
     }
 }
 
 pub async fn connect(cfg: Config, client: TestClient) -> RunningService<RoleClient, TestClient> {
     let (server_io, client_io) = tokio::io::duplex(64 * 1024);
-    let server = VinylDnsServer::new(&cfg, VinylDnsClient::new(&cfg).unwrap());
+    let server = VinylDnsServer::new(&cfg, VinylDnsClient::new(&cfg).unwrap()).unwrap();
     tokio::spawn(async move {
         if let Ok(running) = server.serve(server_io).await {
             let _ = running.waiting().await;

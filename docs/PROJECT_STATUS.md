@@ -2,11 +2,44 @@
 
 _Updated at the end of every working session._
 
-## Current state: v0.2.0 released; v0.3.0 in progress (tasks 26 and 27 done; next: tasks 28 and 29)
+## Current state: v0.2.0 released; v0.3.0 in progress (tasks 26 and 27 done; 28 and 29 in testing; next: tasks 30 and 31)
 
-**Last session: 2026-12-17 to 2026-12-18 (session 6: v0.3.0 plan, zone names, wait_for_change, twin review)**
+**Last session: 2026-12-18 (session 7: tool allowlist and write policy, tasks 28 and 29)**
 
 ### Done this session
+- PR #9 merged: the `CLAUDE.md` wording changes.
+- Owner decisions for tasks 28 and 29: the policy limits writes only; the policy file is TOML;
+  the allowlist takes tool names plus groups (no deny list); settings are read at startup only.
+- Task 28, `VINYLDNS_MCP_TOOLS`: groups `all`, `read`, `write`, `admin`, `dns`, `wait`. It can
+  only narrow, and plan tools bring their pending-change companions. Mistakes stop startup
+  with a "did you mean" hint.
+- Task 29, `VINYLDNS_MCP_POLICY_FILE`: writable and read-only zones, record types, TTL bounds
+  and batch size. The plan store only accepts an approval from the policy, so no plan can skip
+  it, and `confirm_change` checks again. Batch names are matched to the zone VinylDNS would use,
+  including classless IPv4 and IPv6 reverse zones. Docs: `docs/POLICY.md`.
+- **Found a VinylDNS flaw while designing this.** VinylDNS 0.20.2 deletes a record set by ID
+  and authorizes the delete against the zone in the URL, so a record set in one zone can be
+  deleted through another zone (confirmed live: HTTP 202, record gone). The server now refuses
+  update and delete plans for a record set from a different zone. Reporting it upstream is
+  the owner's decision.
+- Twin review, round 1 (design):
+  - Accepted: the delete bypass above; PTR zone discovery (classless IPv4, the IPv6 nibble
+    window); explicit group precedence; tying the approval to the action; re-checking in
+    `apply`; fail-closed lookups; TTL rules.
+  - Changed from the twin's suggestion: for IPv4 classless zones, the actual zones are listed
+    (accurate) instead of a rule computed from the policy alone (stricter than needed).
+- Twin review, round 2 (implementation): no must-fix. Fixed:
+  - the classless zone list is unsorted in VinylDNS, so a second page is refused;
+  - names with `/` are looked up through the zone list;
+  - non-ASCII zone patterns are rejected (punycode hint);
+  - `apply` re-runs the full check;
+  - the batch size is checked before any lookups;
+  - docs now say what the confirm-time check does not cover.
+- Tests: 57 unit tests and 66 end-to-end tests pass (22 new for the policy). Clippy is clean,
+  and the build works on Rust 1.89. Live on VinylDNS 0.20.2: the new
+  `scripts/smoke_test_policy.py` and the records, admin and DNS smoke tests all pass.
+
+### Earlier (session 6: v0.3.0 plan, zone names, wait_for_change, twin review)
 - Agreed the v0.3.0 plan (tasks 22, 26-33) and backlog (34-49); merged as PR #6. GitHub's
   macOS job couldn't get a runner, so the macOS checks were run on a NoMac Mac instead
   ($0.09) before merging.
@@ -74,8 +107,7 @@ _Updated at the end of every working session._
 2. Try the released binary in Claude Code or Claude Desktop with a real user (task 17).
 3. v0.3.0, in suggested order:
    - zone names instead of IDs and `wait_for_change` (tasks 26, 27): done (PRs #7 and #8);
-   - tool allowlist and local policy file (28, 29): safe delegation, which the shared HTTP
-     transport will need anyway;
+   - tool allowlist and local policy file (28, 29): built and tested, awaiting PR;
    - live smoke tests and `cargo audit` in CI (30, 31): protect everything else;
    - forward/reverse and lame-delegation checks (32, 33);
    - HTTP transport (22), which needs a per-user authentication design.
@@ -86,6 +118,8 @@ _Updated at the end of every working session._
 - v0.2.0 scope: tasks 16, 19, 20, 23. The HTTP transport (22) moved to v0.3.0 on 2026-10-08.
 - v0.3.0 scope (agreed 2026-12-17): tasks 22 and 26-33.
 - Backlog (added 2026-12-17): tasks 34-49 are optional and unscheduled; pick from them when planning v0.4.0 and later.
+- Tasks 28 and 29 (2026-12-18): the policy limits writes only; TOML; tool names plus groups,
+  no deny list; read at startup only.
 - DNS cross-check queries authoritative servers directly (not the system resolver), so caches cannot hide drift.
 
 ### Known limitations

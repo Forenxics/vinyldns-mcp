@@ -34,6 +34,7 @@ serde_json = "1.0.151"
 sha2 = "0.11.0"
 thiserror = "2.0.21"
 tokio = { version = "1.53.2", features = ["macros", "rt-multi-thread", "io-std", "time", "sync", "io-util", "net"] }
+toml = { version = "1.2.3", default-features = false, features = ["parse", "serde"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 url = "2.5.8"

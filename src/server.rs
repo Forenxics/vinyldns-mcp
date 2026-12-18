@@ -1,5 +1,6 @@
 //! MCP server: tool definitions and the plan → confirm write workflow.
 
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use rmcp::{
@@ -16,12 +17,10 @@ use serde_json::{Map, Value, json};
 use crate::client::{ApiError, VinylDnsClient, segment};
 use crate::config::{Config, ConfirmationMode};
 use crate::pending::{PendingChange, PendingStore, PlannedAction};
-
-/// Record types VinylDNS can manage through the record set API.
-const SUPPORTED_TYPES: &[&str] = &[
-    "A", "AAAA", "CNAME", "DS", "MX", "NAPTR", "NS", "PTR", "SPF", "SRV", "SSHFP", "TXT",
-];
-const MIN_TTL: i64 = 30;
+use crate::policy::{
+    ChangeFacts, Facts, MIN_TTL, Policy, PtrTarget, SUPPORTED_TYPES, TtlFact, forward_candidates, ptr_target,
+    v6_candidates,
+};
 
 /// Names of tools that change state. They are not registered in read-only mode.
 pub const WRITE_TOOLS: &[&str] = &[
@@ -47,6 +46,126 @@ pub const ADMIN_TOOLS: &[&str] = &[
     "plan_add_zone_acl_rule",
     "plan_delete_zone_acl_rule",
 ];
+
+/// Groups accepted in `VINYLDNS_MCP_TOOLS`, besides individual tool names.
+pub const TOOL_GROUPS: &[&str] = &["all", "read", "write", "admin", "dns", "wait"];
+
+/// The pending-change tools a `plan_*` tool cannot work without.
+const PLAN_COMPANIONS: &[&str] = &["confirm_change", "discard_pending_change", "list_pending_changes"];
+
+/// Tool names that come from routers rather than the const lists above.
+struct ToolGroups {
+    dns: Vec<String>,
+    wait: Vec<String>,
+}
+
+impl ToolGroups {
+    /// The group a tool belongs to. Order matters: `list_pending_changes` is a
+    /// write tool even though it only reads, and the admin router's read tools
+    /// (`list_deleted_zones`, `list_backend_ids`) are `read`.
+    fn of(&self, name: &str) -> &'static str {
+        if WRITE_TOOLS.contains(&name) {
+            "write"
+        } else if ADMIN_TOOLS.contains(&name) {
+            "admin"
+        } else if self.dns.iter().any(|n| n == name) {
+            "dns"
+        } else if self.wait.iter().any(|n| n == name) {
+            "wait"
+        } else {
+            "read"
+        }
+    }
+}
+
+/// Number of single-character edits between two strings, for "did you mean".
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut cur = vec![i + 1];
+        for (j, cb) in b.iter().enumerate() {
+            cur.push((prev[j] + usize::from(ca != *cb)).min(prev[j + 1] + 1).min(cur[j] + 1));
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+/// Resolves `VINYLDNS_MCP_TOOLS` into the set of tools to register, plus notes to log.
+fn select_tools(
+    all: &[String],
+    groups: &ToolGroups,
+    requested: Option<&[String]>,
+    writes: bool,
+    admin: bool,
+) -> Result<(BTreeSet<String>, Vec<String>), String> {
+    let gate = |group: &str| -> Option<&'static str> {
+        match group {
+            "write" if !writes => Some("VINYLDNS_MCP_ENABLE_WRITES=true"),
+            "admin" if !(writes && admin) => Some("VINYLDNS_MCP_ENABLE_WRITES=true and VINYLDNS_MCP_ENABLE_ADMIN=true"),
+            _ => None,
+        }
+    };
+    let allowed = |name: &String| gate(groups.of(name)).is_none();
+    let Some(requested) = requested else {
+        return Ok((all.iter().filter(|n| allowed(n)).cloned().collect(), Vec::new()));
+    };
+
+    let mut selected = BTreeSet::new();
+    for entry in requested {
+        let entry = entry.as_str();
+        if entry == "all" {
+            selected.extend(all.iter().filter(|n| allowed(n)).cloned());
+        } else if TOOL_GROUPS.contains(&entry) {
+            if let Some(needs) = gate(entry) {
+                return Err(format!("VINYLDNS_MCP_TOOLS: group '{entry}' needs {needs}"));
+            }
+            selected.extend(all.iter().filter(|n| groups.of(n) == entry).cloned());
+        } else if let Some(name) = all.iter().find(|n| n.as_str() == entry) {
+            if let Some(needs) = gate(groups.of(name)) {
+                return Err(format!("VINYLDNS_MCP_TOOLS: tool '{entry}' needs {needs}"));
+            }
+            selected.insert(name.clone());
+        } else {
+            let suggestion = all
+                .iter()
+                .map(String::as_str)
+                .chain(TOOL_GROUPS.iter().copied())
+                .map(|n| (edit_distance(entry, n), n))
+                .min()
+                .filter(|(d, _)| *d <= 3)
+                .map(|(_, n)| format!(" (did you mean '{n}'?)"))
+                .unwrap_or_default();
+            return Err(format!(
+                "VINYLDNS_MCP_TOOLS: unknown tool or group '{entry}'{suggestion}. Groups: {}. Tools: {}",
+                TOOL_GROUPS.join(", "),
+                all.join(", ")
+            ));
+        }
+    }
+
+    let mut notes = Vec::new();
+    if selected.iter().any(|n| n.starts_with("plan_")) {
+        let added: Vec<&str> = PLAN_COMPANIONS
+            .iter()
+            .copied()
+            .filter(|c| selected.insert((*c).to_string()))
+            .collect();
+        if !added.is_empty() {
+            notes.push(format!(
+                "VINYLDNS_MCP_TOOLS: added {} because plan_* tools need them",
+                added.join(", ")
+            ));
+        }
+    } else if selected.contains("confirm_change") {
+        notes.push(
+            "VINYLDNS_MCP_TOOLS: confirm_change is registered without any plan_* tool, so it has nothing to confirm"
+                .into(),
+        );
+    }
+    Ok((selected, notes))
+}
 
 // ---------------------------------------------------------------------------
 // Tool parameter types
@@ -327,6 +446,7 @@ pub struct VinylDnsServer {
     admin_enabled: bool,
     dns_nameservers: Vec<String>,
     dns_timeout: std::time::Duration,
+    policy: Arc<Policy>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -462,21 +582,80 @@ fn fqdn(name: &str, zone_name: &str) -> String {
     }
 }
 
+/// Refuses a record set that does not belong to the zone in the request.
+/// VinylDNS's delete looks the record set up by ID alone, so without this a
+/// record set from another zone could be deleted through a zone the caller
+/// may write to.
+fn record_set_in_zone(rs: &Value, zone_id: &str) -> Result<(), String> {
+    match rs.get("zoneId").and_then(Value::as_str) {
+        Some(z) if z == zone_id => Ok(()),
+        Some(z) => Err(format!(
+            "record set {} belongs to zone {z}, not to zone {zone_id}; give the zone it belongs to",
+            rs.get("id").and_then(Value::as_str).unwrap_or("?")
+        )),
+        None => Err("unexpected response: the record set has no zoneId".into()),
+    }
+}
+
+/// One batch change input, as the policy sees it.
+pub(super) struct BatchInput {
+    pub input_name: String,
+    pub record_type: String,
+    pub ttl: TtlFact,
+}
+
+/// Zone lookups shared by all inputs of one batch change.
+#[derive(Default)]
+struct ZoneCache {
+    exists: HashMap<String, bool>,
+    children: HashMap<String, Vec<String>>,
+}
+
 #[tool_router]
 impl VinylDnsServer {
-    pub fn new(config: &Config, client: VinylDnsClient) -> Self {
+    /// Builds the server. Fails when `VINYLDNS_MCP_TOOLS` names an unknown tool
+    /// or a tool its write/admin settings do not allow.
+    pub fn new(config: &Config, client: VinylDnsClient) -> Result<Self, String> {
+        let names =
+            |r: ToolRouter<Self>| -> Vec<String> { r.list_all().into_iter().map(|t| t.name.to_string()).collect() };
         let mut tool_router = Self::tool_router() + Self::admin_router() + Self::dns_router() + Self::wait_router();
-        if !config.enable_writes {
-            for name in WRITE_TOOLS {
+        let all = names(Self::tool_router() + Self::admin_router() + Self::dns_router() + Self::wait_router());
+        let groups = ToolGroups {
+            dns: names(Self::dns_router()),
+            wait: names(Self::wait_router()),
+        };
+        let (selected, notes) = select_tools(
+            &all,
+            &groups,
+            config.tools.as_deref(),
+            config.enable_writes,
+            config.enable_admin,
+        )?;
+        for note in notes {
+            tracing::info!("{note}");
+        }
+        for name in &all {
+            if !selected.contains(name) {
                 tool_router.remove_route(name);
             }
         }
-        if !(config.enable_writes && config.enable_admin) {
-            for name in ADMIN_TOOLS {
-                tool_router.remove_route(name);
+        tracing::info!(tools = ?selected, "registered {} tool(s)", selected.len());
+        if !config.policy.is_empty() {
+            if !config.enable_writes {
+                tracing::warn!(
+                    "VINYLDNS_MCP_POLICY_FILE is set but writes are disabled, so the policy has nothing to limit"
+                );
             }
+            let unusable = config.policy.types_unusable_in_batches();
+            if !unusable.is_empty() {
+                tracing::warn!(
+                    types = ?unusable,
+                    "the policy allows record types that batch changes cannot use; they work only with the record set tools"
+                );
+            }
+            tracing::info!(policy = ?config.policy, "write policy loaded");
         }
-        Self {
+        Ok(Self {
             client,
             pending: Arc::new(PendingStore::new(config.pending_ttl)),
             confirmation: config.confirmation,
@@ -484,8 +663,9 @@ impl VinylDnsServer {
             admin_enabled: config.enable_writes && config.enable_admin,
             dns_nameservers: config.dns_nameservers.clone(),
             dns_timeout: config.dns_timeout,
+            policy: config.policy.clone(),
             tool_router,
-        }
+        })
     }
 
     // ----- read tools ------------------------------------------------------
@@ -804,11 +984,18 @@ impl VinylDnsServer {
             p.ttl,
             p.records.len()
         );
+        let facts = Facts::single(ChangeFacts {
+            label: String::new(),
+            zones: vec![zone_name.clone()],
+            record_type: Some(record_type.clone()),
+            ttl: TtlFact::Set(p.ttl),
+        });
         self.store_plan(
             PlannedAction::CreateRecordSet {
                 zone_id: p.zone_id,
                 body: body.clone(),
             },
+            facts,
             summary,
             json!({ "zone": zone_name, "request": body, "warnings": warnings }),
         )
@@ -835,6 +1022,9 @@ impl VinylDnsServer {
         let Some(rs) = current.get("recordSet").cloned() else {
             return tool_error("unexpected response: no recordSet in VinylDNS reply");
         };
+        if let Err(e) = record_set_in_zone(&rs, &p.zone_id) {
+            return tool_error(e);
+        }
         let record_type = rs.get("type").and_then(Value::as_str).unwrap_or_default().to_string();
         if let Some(ttl) = p.ttl
             && let Err(e) = validate_ttl(ttl)
@@ -872,6 +1062,19 @@ impl VinylDnsServer {
             return tool_error("the requested values are identical to the current record set; nothing to do");
         }
 
+        let ttl_fact = match p.ttl {
+            Some(ttl) if rs.get("ttl").and_then(Value::as_i64) != Some(ttl) => TtlFact::Set(ttl),
+            _ => TtlFact::NotSet,
+        };
+        let facts = Facts::single(ChangeFacts {
+            label: String::new(),
+            zones: match self.zone_names_for_policy(&p.zone_id).await {
+                Ok(z) => z,
+                Err(e) => return e,
+            },
+            record_type: Some(record_type.clone()),
+            ttl: ttl_fact,
+        });
         let summary = format!(
             "Update {record_type} {} ({})",
             rs.get("fqdn")
@@ -886,6 +1089,7 @@ impl VinylDnsServer {
                 record_set_id: p.record_set_id,
                 body: body.clone(),
             },
+            facts,
             summary,
             json!({ "before": before, "after": after, "request": body }),
         )
@@ -905,7 +1109,24 @@ impl VinylDnsServer {
         p.zone_id = zone!(self, &p.zone_id);
         let path = format!("zones/{}/recordsets/{}", segment(&p.zone_id), segment(&p.record_set_id));
         let current = api!(self.client.get(&path, &[]).await);
-        let rs = current.get("recordSet").cloned().unwrap_or(Value::Null);
+        let Some(rs) = current.get("recordSet").cloned().filter(Value::is_object) else {
+            return tool_error("unexpected response: no recordSet in VinylDNS reply");
+        };
+        if let Err(e) = record_set_in_zone(&rs, &p.zone_id) {
+            return tool_error(e);
+        }
+        let Some(record_type) = rs.get("type").and_then(Value::as_str).map(str::to_string) else {
+            return tool_error("unexpected response: the record set has no type");
+        };
+        let facts = Facts::single(ChangeFacts {
+            label: String::new(),
+            zones: match self.zone_names_for_policy(&p.zone_id).await {
+                Ok(z) => z,
+                Err(e) => return e,
+            },
+            record_type: Some(record_type),
+            ttl: TtlFact::NotSet,
+        });
         let summary = format!(
             "DELETE {} {} ({} record(s))",
             rs.get("type").and_then(Value::as_str).unwrap_or("?"),
@@ -920,6 +1141,7 @@ impl VinylDnsServer {
                 zone_id: p.zone_id,
                 record_set_id: p.record_set_id,
             },
+            facts,
             summary,
             json!({ "will_delete": rs }),
         )
@@ -943,8 +1165,17 @@ impl VinylDnsServer {
         }
         let mut changes = Vec::with_capacity(p.changes.len());
         let mut lines = Vec::with_capacity(p.changes.len());
+        let mut inputs = Vec::with_capacity(p.changes.len());
         for (i, c) in p.changes.iter().enumerate() {
             let record_type = c.record_type.trim().to_ascii_uppercase();
+            inputs.push(BatchInput {
+                input_name: c.input_name.clone(),
+                record_type: record_type.clone(),
+                ttl: match c.change_type {
+                    BatchChangeType::Add => c.ttl.map_or(TtlFact::Unspecified, TtlFact::Set),
+                    BatchChangeType::DeleteRecordSet => TtlFact::NotSet,
+                },
+            });
             let mut change = json!({
                 "changeType": c.change_type,
                 "inputName": c.input_name,
@@ -999,11 +1230,16 @@ impl VinylDnsServer {
         }
         let allow_manual_review = p.allow_manual_review.unwrap_or(true);
         let summary = format!("Submit batch change with {} change(s)", changes.len());
+        let facts = match self.batch_facts(inputs).await {
+            Ok(f) => f,
+            Err(e) => return tool_error(e),
+        };
         self.store_plan(
             PlannedAction::SubmitBatchChange {
                 body: body.clone(),
                 allow_manual_review,
             },
+            facts,
             summary,
             json!({ "changes": lines, "allow_manual_review": allow_manual_review, "request": body }),
         )
@@ -1038,6 +1274,7 @@ impl VinylDnsServer {
         );
         self.store_plan(
             PlannedAction::CancelBatchChange { batch_change_id: p.id },
+            Facts::default(),
             summary,
             json!({ "batch_change": batch }),
         )
@@ -1149,8 +1386,186 @@ impl VinylDnsServer {
         }
     }
 
-    fn store_plan(&self, action: PlannedAction, summary: String, preview: Value) -> ToolResult {
-        match self.pending.insert(action, summary, preview) {
+    /// The zone name for policy facts, fetched only when the policy has zone rules.
+    async fn zone_names_for_policy(&self, zone_id: &str) -> Result<Vec<String>, ToolResult> {
+        if !self.policy.has_zone_rules() {
+            return Ok(Vec::new());
+        }
+        match self.client.get(&format!("zones/{}", segment(zone_id)), &[]).await {
+            Ok(v) => Ok(vec![
+                v.pointer("/zone/name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            ]),
+            Err(e) => Err(api_error(e)),
+        }
+    }
+
+    /// Whether a zone with exactly this name exists in VinylDNS. Only a 404
+    /// means "no"; any other failure refuses the plan.
+    async fn zone_exists(&self, name: &str, cache: &mut ZoneCache) -> Result<bool, String> {
+        if let Some(found) = cache.exists.get(name) {
+            return Ok(*found);
+        }
+        let found = if name.contains('/') {
+            // Classless zone names are looked up through the zone list with an
+            // exact filter (the trailing dot makes VinylDNS's LIKE exact), not
+            // through /zones/name/ with an encoded "/" in the path.
+            let page = self
+                .client
+                .get(
+                    "zones",
+                    &[
+                        ("nameFilter", Some(name.to_string())),
+                        ("ignoreAccess", Some("true".into())),
+                        ("maxItems", Some("100".into())),
+                    ],
+                )
+                .await
+                .map_err(|e| format!("policy: could not look up zone {name}: {e}"))?;
+            page.get("zones")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|z| z.get("name").and_then(Value::as_str))
+                .any(|n| n.eq_ignore_ascii_case(name))
+        } else {
+            match self.client.get(&format!("zones/name/{}", segment(name)), &[]).await {
+                Ok(_) => true,
+                Err(e) if e.status().map(|s| s.as_u16()) == Some(404) => false,
+                Err(e) => return Err(format!("policy: could not look up zone {name}: {e}")),
+            }
+        };
+        cache.exists.insert(name.to_string(), found);
+        Ok(found)
+    }
+
+    /// Classless reverse zones below an IPv4 /24 zone name (all users' zones).
+    async fn classless_children(&self, base: &str, cache: &mut ZoneCache) -> Result<Vec<String>, String> {
+        if let Some(found) = cache.children.get(base) {
+            return Ok(found.clone());
+        }
+        let suffix = format!(".{base}");
+        let filter = format!("*.{}", base.trim_end_matches('.'));
+        let page = self
+            .client
+            .get(
+                "zones",
+                &[
+                    ("nameFilter", Some(filter)),
+                    ("ignoreAccess", Some("true".into())),
+                    ("maxItems", Some("100".into())),
+                ],
+            )
+            .await
+            .map_err(|e| format!("policy: could not list reverse zones below {base}: {e}"))?;
+        // VinylDNS pages this list without sorting it (GROUP BY with no ORDER BY),
+        // so later pages can skip zones. Rather than risk missing a read-only
+        // zone, refuse when there is more than one page.
+        if page
+            .get("nextId")
+            .and_then(Value::as_str)
+            .is_some_and(|n| !n.is_empty())
+        {
+            return Err(format!(
+                "policy: more than 100 reverse zones lie below {base}; they cannot be listed reliably, so the change is refused"
+            ));
+        }
+        let found: Vec<String> = page
+            .get("zones")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|z| z.get("name").and_then(Value::as_str))
+            .map(|n| n.to_ascii_lowercase())
+            .filter(|n| n.ends_with(&suffix))
+            .collect();
+        cache.children.insert(base.to_string(), found.clone());
+        Ok(found)
+    }
+
+    /// The zones a batch change input can land in, following VinylDNS's own zone
+    /// discovery (`BatchChangeService.zoneDiscovery`). Where VinylDNS's choice
+    /// depends on server settings or classless delegation, every candidate is
+    /// returned, so the policy must allow all of them.
+    async fn batch_input_zones(&self, input: &BatchInput, cache: &mut ZoneCache) -> Result<Vec<String>, String> {
+        if input.record_type == "PTR" {
+            return match ptr_target(&input.input_name) {
+                None => Err("policy: a PTR change's input name must be an IP address".into()),
+                Some(PtrTarget::V4Base(base)) => {
+                    let mut zones = self.classless_children(&base, cache).await?;
+                    if self.zone_exists(&base, cache).await? {
+                        zones.push(base.clone());
+                    }
+                    if zones.is_empty() {
+                        Err(format!("policy: no VinylDNS zone contains {}", input.input_name))
+                    } else {
+                        Ok(zones)
+                    }
+                }
+                Some(PtrTarget::V6Full(full)) => {
+                    let mut zones = Vec::new();
+                    for candidate in v6_candidates(&full) {
+                        if self.zone_exists(&candidate, cache).await? {
+                            zones.push(candidate);
+                        }
+                    }
+                    if zones.is_empty() {
+                        Err(format!("policy: no VinylDNS zone contains {}", input.input_name))
+                    } else {
+                        Ok(zones)
+                    }
+                }
+            };
+        }
+        for candidate in forward_candidates(&input.input_name) {
+            if self.zone_exists(&candidate, cache).await? {
+                return Ok(vec![candidate]);
+            }
+        }
+        Err(format!("policy: no VinylDNS zone contains {}", input.input_name))
+    }
+
+    /// Policy facts for a batch change (submitted here or being approved).
+    pub(super) async fn batch_facts(&self, inputs: Vec<BatchInput>) -> Result<Facts, String> {
+        // The size limit is cheap to check; do it before any zone lookups.
+        self.policy.check(&Facts {
+            changes: Vec::new(),
+            batch_size: Some(inputs.len()),
+        })?;
+        let mut cache = ZoneCache::default();
+        let mut changes = Vec::with_capacity(inputs.len());
+        for (i, input) in inputs.iter().enumerate() {
+            let label = format!("change {i} ({})", input.input_name);
+            let zones = if self.policy.has_zone_rules() {
+                self.batch_input_zones(input, &mut cache)
+                    .await
+                    .map_err(|e| format!("{label}: {e}"))?
+            } else {
+                Vec::new()
+            };
+            changes.push(ChangeFacts {
+                label,
+                zones,
+                record_type: Some(input.record_type.clone()),
+                ttl: input.ttl,
+            });
+        }
+        Ok(Facts {
+            batch_size: Some(changes.len()),
+            changes,
+        })
+    }
+
+    /// Checks a plan against the policy and stores it. This is the only way to
+    /// create a pending change: [`PendingStore::insert`] takes an approval.
+    fn store_plan(&self, action: PlannedAction, facts: Facts, summary: String, preview: Value) -> ToolResult {
+        let approved = match self.policy.approve(action, facts) {
+            Ok(a) => a,
+            Err(e) => return tool_error(e),
+        };
+        match self.pending.insert(approved, summary, preview) {
             Ok(change) => ok_json(json!({
                 "status": "pending_confirmation",
                 "token": change.token,
@@ -1164,7 +1579,12 @@ impl VinylDnsServer {
     }
 
     /// Executes a confirmed plan against the VinylDNS API.
-    pub async fn apply(&self, change: PendingChange) -> ToolResult {
+    pub(crate) async fn apply(&self, change: PendingChange) -> ToolResult {
+        // The policy cannot change while the server runs, but checking the stored
+        // facts here keeps this single choke point safe on its own.
+        if let Err(e) = self.policy.verify(&change.action, &change.facts) {
+            return tool_error(e);
+        }
         tracing::info!(kind = change.action.kind(), summary = %change.summary, "applying confirmed change");
         let (result, follow_up) = match &change.action {
             PlannedAction::CreateRecordSet { zone_id, body } => (
@@ -1245,6 +1665,10 @@ impl ServerHandler for VinylDnsServer {
                  get explicit approval before confirm_change. Zone changes affect every record in the zone."
             }
         };
+        let policy = match (self.writes_enabled, self.policy.summary()) {
+            (true, Some(s)) => format!(" {s}"),
+            _ => String::new(),
+        };
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(
                 Implementation::new("vinyldns-mcp", env!("CARGO_PKG_VERSION"))
@@ -1255,7 +1679,7 @@ impl ServerHandler for VinylDnsServer {
                 "Tools for the VinylDNS DNS management API. Wherever a tool takes zone_id, a zone name such as example.com. works too. Record set IDs \
                  are UUIDs: find them with list_record_sets / search_record_sets. Changes are processed \
                  asynchronously: wait_for_change waits for them to finish. To verify that VinylDNS matches what DNS actually serves, use \
-                 check_record_set_dns or check_zone_dns. {mode}"
+                 check_record_set_dns or check_zone_dns. {mode}{policy}"
             ))
     }
 }
@@ -1263,6 +1687,81 @@ impl ServerHandler for VinylDnsServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn all_tools() -> (Vec<String>, ToolGroups) {
+        let names = |r: ToolRouter<VinylDnsServer>| -> Vec<String> {
+            r.list_all().into_iter().map(|t| t.name.to_string()).collect()
+        };
+        let all = names(
+            VinylDnsServer::tool_router()
+                + VinylDnsServer::admin_router()
+                + VinylDnsServer::dns_router()
+                + VinylDnsServer::wait_router(),
+        );
+        let groups = ToolGroups {
+            dns: names(VinylDnsServer::dns_router()),
+            wait: names(VinylDnsServer::wait_router()),
+        };
+        (all, groups)
+    }
+
+    #[test]
+    fn every_tool_has_a_group_and_the_const_lists_are_real_tools() {
+        let (all, groups) = all_tools();
+        for name in WRITE_TOOLS.iter().chain(ADMIN_TOOLS) {
+            assert!(all.iter().any(|n| n == name), "{name} is listed but not a tool");
+        }
+        assert_eq!(groups.of("list_pending_changes"), "write");
+        assert_eq!(groups.of("list_deleted_zones"), "read");
+        assert_eq!(groups.of("list_backend_ids"), "read");
+        assert_eq!(groups.of("plan_sync_zone"), "admin");
+        assert_eq!(groups.of("check_zone_dns"), "dns");
+        assert_eq!(groups.of("wait_for_change"), "wait");
+        // Selecting the groups one by one covers every tool exactly once
+        // (ignoring the companions added to plan_* tools).
+        let mut count = std::collections::BTreeMap::<String, usize>::new();
+        for g in ["read", "write", "admin", "dns", "wait"] {
+            let (set, _) = select_tools(&all, &groups, Some(&[g.to_string()]), true, true).unwrap();
+            for n in set.into_iter().filter(|n| groups.of(n) == g) {
+                *count.entry(n).or_default() += 1;
+            }
+        }
+        for n in &all {
+            assert_eq!(count.get(n), Some(&1), "{n} should be in exactly one group");
+        }
+    }
+
+    #[test]
+    fn unset_allowlist_follows_the_write_settings() {
+        let (all, groups) = all_tools();
+        let (read_only, _) = select_tools(&all, &groups, None, false, false).unwrap();
+        assert!(
+            read_only
+                .iter()
+                .all(|n| groups.of(n) != "write" && groups.of(n) != "admin")
+        );
+        let (everything, _) = select_tools(&all, &groups, None, true, true).unwrap();
+        assert_eq!(everything.len(), all.len());
+    }
+
+    #[test]
+    fn plan_tools_bring_their_companions() {
+        let (all, groups) = all_tools();
+        let (set, notes) = select_tools(&all, &groups, Some(&["plan_sync_zone".to_string()]), true, true).unwrap();
+        for c in PLAN_COMPANIONS {
+            assert!(set.contains(*c));
+        }
+        assert!(notes[0].contains("added"));
+        let (_, notes) = select_tools(&all, &groups, Some(&["confirm_change".to_string()]), true, false).unwrap();
+        assert!(notes[0].contains("nothing to confirm"));
+    }
+
+    #[test]
+    fn edit_distance_counts_edits() {
+        assert_eq!(edit_distance("list_zones", "list_zones"), 0);
+        assert_eq!(edit_distance("lsit_zones", "list_zones"), 2);
+        assert_eq!(edit_distance("", "abc"), 3);
+    }
 
     #[test]
     fn uuids_are_told_apart_from_zone_names() {

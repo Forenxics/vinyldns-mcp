@@ -2,10 +2,14 @@
 //!
 //! See `docs/CONFIGURATION.md` for the full reference.
 
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use thiserror::Error;
 use url::Url;
+
+use crate::policy::Policy;
 
 /// How write operations are confirmed before they are sent to VinylDNS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +61,13 @@ pub struct Config {
     pub dns_nameservers: Vec<String>,
     /// Timeout for each DNS query made by the cross-check.
     pub dns_timeout: Duration,
+    /// `VINYLDNS_MCP_TOOLS`: tool names and groups to register; `None` means all
+    /// tools the write and admin settings allow.
+    pub tools: Option<Vec<String>>,
+    /// `VINYLDNS_MCP_POLICY_FILE`, if set.
+    pub policy_file: Option<PathBuf>,
+    /// The loaded write policy (no rules when no file is set).
+    pub policy: Arc<Policy>,
 }
 
 impl std::fmt::Debug for Config {
@@ -74,6 +85,9 @@ impl std::fmt::Debug for Config {
             .field("pending_ttl", &self.pending_ttl)
             .field("dns_nameservers", &self.dns_nameservers)
             .field("dns_timeout", &self.dns_timeout)
+            .field("tools", &self.tools)
+            .field("policy_file", &self.policy_file)
+            .field("policy", &self.policy)
             .finish()
     }
 }
@@ -96,6 +110,17 @@ impl Config {
     /// touching the process environment.
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
         let get = |name: &str| lookup(name).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        // For settings that narrow access, a variable that is set but empty is a
+        // mistake (e.g. a template that expanded to nothing), not "no restriction".
+        let set_but_empty = |name: &'static str| -> Result<(), ConfigError> {
+            match lookup(name) {
+                Some(v) if v.trim().is_empty() => Err(ConfigError::Invalid {
+                    name,
+                    reason: "is set but empty; unset it to remove the restriction".into(),
+                }),
+                _ => Ok(()),
+            }
+        };
         let required = |name: &'static str| get(name).ok_or(ConfigError::Missing(name));
 
         let raw_url = required("VINYLDNS_API_URL")?;
@@ -153,6 +178,35 @@ impl Config {
             });
         }
 
+        set_but_empty("VINYLDNS_MCP_TOOLS")?;
+        let tools = match get("VINYLDNS_MCP_TOOLS") {
+            None => None,
+            Some(v) => {
+                let list: Vec<String> = v
+                    .split(',')
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if list.is_empty() {
+                    return Err(ConfigError::Invalid {
+                        name: "VINYLDNS_MCP_TOOLS",
+                        reason: format!("'{v}' names no tools"),
+                    });
+                }
+                Some(list)
+            }
+        };
+
+        set_but_empty("VINYLDNS_MCP_POLICY_FILE")?;
+        let policy_file = get("VINYLDNS_MCP_POLICY_FILE").map(PathBuf::from);
+        let policy = match &policy_file {
+            None => Policy::default(),
+            Some(path) => Policy::load(path).map_err(|reason| ConfigError::Invalid {
+                name: "VINYLDNS_MCP_POLICY_FILE",
+                reason,
+            })?,
+        };
+
         Ok(Self {
             api_url,
             access_key: required("VINYLDNS_ACCESS_KEY")?,
@@ -174,6 +228,9 @@ impl Config {
                 })
                 .unwrap_or_default(),
             dns_timeout: parse_secs("VINYLDNS_MCP_DNS_TIMEOUT_SECS", 3)?,
+            tools,
+            policy_file,
+            policy: Arc::new(policy),
         })
     }
 
@@ -251,6 +308,60 @@ mod tests {
         pairs.push(("VINYLDNS_MCP_DNS_NAMESERVERS", " 10.0.0.53 , ns2.example.com:5300,, "));
         let cfg = Config::from_lookup(env(&pairs)).unwrap();
         assert_eq!(cfg.dns_nameservers, vec!["10.0.0.53", "ns2.example.com:5300"]);
+    }
+
+    #[test]
+    fn tools_and_policy_file() {
+        let mut pairs = BASE.to_vec();
+        pairs.push(("VINYLDNS_MCP_TOOLS", " Read, wait ,,"));
+        let cfg = Config::from_lookup(env(&pairs)).unwrap();
+        assert_eq!(cfg.tools, Some(vec!["read".to_string(), "wait".to_string()]));
+        assert!(cfg.policy.is_empty() && cfg.policy_file.is_none());
+
+        for bad in ["", "  ", ",,"] {
+            let mut p = BASE.to_vec();
+            p.push(("VINYLDNS_MCP_TOOLS", bad));
+            assert!(
+                matches!(
+                    Config::from_lookup(env(&p)),
+                    Err(ConfigError::Invalid {
+                        name: "VINYLDNS_MCP_TOOLS",
+                        ..
+                    })
+                ),
+                "{bad:?}"
+            );
+        }
+
+        let dir = std::env::temp_dir().join(format!("vinyldns-mcp-policy-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("good.toml");
+        std::fs::write(&good, "[changes]\nmax_per_confirmation = 3\n").unwrap();
+        let bad = dir.join("bad.toml");
+        std::fs::write(&bad, "[changes]\nmax = 3\n").unwrap();
+        let good_s = good.to_string_lossy().to_string();
+        let bad_s = bad.to_string_lossy().to_string();
+        let missing_s = dir.join("missing.toml").to_string_lossy().to_string();
+
+        let mut p = BASE.to_vec();
+        p.push(("VINYLDNS_MCP_POLICY_FILE", good_s.as_str()));
+        let cfg = Config::from_lookup(env(&p)).unwrap();
+        assert!(!cfg.policy.is_empty());
+        for path in [bad_s.as_str(), missing_s.as_str(), " "] {
+            let mut p = BASE.to_vec();
+            p.push(("VINYLDNS_MCP_POLICY_FILE", path));
+            assert!(
+                matches!(
+                    Config::from_lookup(env(&p)),
+                    Err(ConfigError::Invalid {
+                        name: "VINYLDNS_MCP_POLICY_FILE",
+                        ..
+                    })
+                ),
+                "{path}"
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

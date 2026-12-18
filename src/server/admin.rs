@@ -13,9 +13,10 @@ use rmcp::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::{SUPPORTED_TYPES, ToolResult, VinylDnsServer, api_error, flag, num, ok_json, tool_error};
+use super::{BatchInput, SUPPORTED_TYPES, ToolResult, VinylDnsServer, api_error, flag, num, ok_json, tool_error};
 use crate::client::{ApiError, segment};
 use crate::pending::PlannedAction;
+use crate::policy::{ChangeFacts, Facts, TtlFact};
 
 const REDACTED: &str = "<redacted>";
 
@@ -396,7 +397,39 @@ impl VinylDnsServer {
         Ok(Ok(batch))
     }
 
-    fn review_plan(&self, approve: bool, p: ReviewBatchChangeParams, batch: Value) -> ToolResult {
+    /// Policy facts for approving a batch change: the server applies it, so its
+    /// changes must pass the policy just like a batch submitted here.
+    async fn review_facts(&self, batch: &Value) -> Result<Facts, String> {
+        let inputs = batch
+            .get("changes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|c| {
+                let is_add = c.get("changeType").and_then(Value::as_str) == Some("Add");
+                BatchInput {
+                    input_name: c
+                        .get("inputName")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    record_type: c
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_ascii_uppercase(),
+                    ttl: match (is_add, c.get("ttl").and_then(Value::as_i64)) {
+                        (false, _) => TtlFact::NotSet,
+                        (true, Some(t)) => TtlFact::Set(t),
+                        (true, None) => TtlFact::Unspecified,
+                    },
+                }
+            })
+            .collect();
+        self.batch_facts(inputs).await
+    }
+
+    fn review_plan(&self, approve: bool, p: ReviewBatchChangeParams, batch: Value, facts: Facts) -> ToolResult {
         let mut body = json!({});
         if let Some(c) = p.review_comment.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
             body["reviewComment"] = json!(c);
@@ -435,6 +468,7 @@ impl VinylDnsServer {
         };
         self.store_plan(
             action,
+            facts,
             summary,
             json!({ "batch_change": batch_review_preview(&batch), "request": body, "warnings": warnings }),
         )
@@ -543,7 +577,10 @@ impl VinylDnsServer {
     )]
     async fn plan_approve_batch_change(&self, Parameters(p): Parameters<ReviewBatchChangeParams>) -> ToolResult {
         match api!(self.pending_review_batch(&p.id).await) {
-            Ok(batch) => self.review_plan(true, p, batch),
+            Ok(batch) => match self.review_facts(&batch).await {
+                Ok(facts) => self.review_plan(true, p, batch, facts),
+                Err(e) => tool_error(e),
+            },
             Err(msg) => tool_error(msg),
         }
     }
@@ -560,7 +597,7 @@ impl VinylDnsServer {
     )]
     async fn plan_reject_batch_change(&self, Parameters(p): Parameters<ReviewBatchChangeParams>) -> ToolResult {
         match api!(self.pending_review_batch(&p.id).await) {
-            Ok(batch) => self.review_plan(false, p, batch),
+            Ok(batch) => self.review_plan(false, p, batch, Facts::default()),
             Err(msg) => tool_error(msg),
         }
     }
@@ -582,6 +619,10 @@ impl VinylDnsServer {
         let name = normalize_zone_name(&p.name);
         if name == "." {
             return tool_error("zone name is empty");
+        }
+        // Checked again when the plan is stored; refusing here saves the lookups below.
+        if let Err(e) = self.policy.check_zone(&name) {
+            return tool_error(e);
         }
         if let Err(e) = validate_email(p.email.trim()) {
             return tool_error(e);
@@ -642,6 +683,7 @@ impl VinylDnsServer {
         );
         self.store_plan(
             PlannedAction::ConnectZone { body: body.clone() },
+            Facts::single(ChangeFacts::zone(&name)),
             summary,
             json!({ "request": redact_connections(&body), "warnings": warnings }),
         )
@@ -741,6 +783,9 @@ impl VinylDnsServer {
                 zone_id: p.zone_id,
                 body: body.clone(),
             },
+            Facts::single(ChangeFacts::zone(
+                zone.get("name").and_then(Value::as_str).unwrap_or_default(),
+            )),
             summary,
             json!({ "before": before, "after": after, "request": redact_connections(&body), "warnings": warnings }),
         )
@@ -770,6 +815,9 @@ impl VinylDnsServer {
         let summary = format!("Sync zone {}", zone.get("name").and_then(Value::as_str).unwrap_or("?"));
         self.store_plan(
             PlannedAction::SyncZone { zone_id: p.zone_id },
+            Facts::single(ChangeFacts::zone(
+                zone.get("name").and_then(Value::as_str).unwrap_or_default(),
+            )),
             summary,
             json!({
                 "zone": zone.get("name"),
@@ -808,6 +856,7 @@ impl VinylDnsServer {
             .and_then(|v| v.get("count").cloned());
         self.store_plan(
             PlannedAction::DeleteZone { zone_id: p.zone_id },
+            Facts::single(ChangeFacts::zone(&name)),
             format!("DELETE (abandon) zone {name}"),
             json!({
                 "zone": name,
@@ -856,6 +905,9 @@ impl VinylDnsServer {
                 zone_id: p.zone_id,
                 body: rule.clone(),
             },
+            Facts::single(ChangeFacts::zone(
+                zone.get("name").and_then(Value::as_str).unwrap_or_default(),
+            )),
             summary,
             json!({ "rule": rule, "existing_rules": zone_rules(&zone).len(), "warnings": warnings }),
         )
@@ -912,6 +964,9 @@ impl VinylDnsServer {
                 zone_id: p.zone_id,
                 body: rule.clone(),
             },
+            Facts::single(ChangeFacts::zone(
+                zone.get("name").and_then(Value::as_str).unwrap_or_default(),
+            )),
             summary,
             json!({ "rule": rule }),
         )

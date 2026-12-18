@@ -12,6 +12,8 @@ use serde::Serialize;
 use serde_json::Value;
 use thiserror::Error;
 
+use crate::policy::{Approved, Facts};
+
 /// Upper bound on outstanding plans, so a looping client cannot grow memory without limit.
 pub const MAX_PENDING: usize = 100;
 
@@ -97,6 +99,8 @@ pub struct PendingChange {
     pub summary: String,
     /// Structured preview (request body, current state, diff, warnings).
     pub preview: Value,
+    /// What the policy checked at plan time; checked again before applying.
+    pub facts: Facts,
     pub created: Instant,
 }
 
@@ -148,12 +152,8 @@ impl PendingStore {
     }
 
     /// Stores a new plan and returns it (including its token).
-    pub fn insert(
-        &self,
-        action: PlannedAction,
-        summary: String,
-        preview: Value,
-    ) -> Result<PendingChange, PendingError> {
+    pub fn insert(&self, approved: Approved, summary: String, preview: Value) -> Result<PendingChange, PendingError> {
+        let (action, facts) = approved.into_parts();
         let now = Instant::now();
         let mut map = self.lock();
         map.retain(|_, c| !self.is_expired(c, now));
@@ -165,6 +165,7 @@ impl PendingStore {
             action,
             summary,
             preview,
+            facts,
             created: now,
         };
         map.insert(change.token.clone(), change.clone());
@@ -222,6 +223,7 @@ impl PendingStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::policy::Policy;
     use serde_json::json;
 
     fn action() -> PlannedAction {
@@ -230,10 +232,14 @@ mod tests {
         }
     }
 
+    fn approved() -> Approved {
+        Policy::default().approve(action(), Facts::default()).unwrap()
+    }
+
     #[test]
     fn tokens_are_single_use() {
         let store = PendingStore::new(Duration::from_secs(60));
-        let c = store.insert(action(), "cancel b1".into(), json!({})).unwrap();
+        let c = store.insert(approved(), "cancel b1".into(), json!({})).unwrap();
         assert_eq!(store.peek(&c.token).unwrap().action, action());
         assert_eq!(store.take(&c.token).unwrap().summary, "cancel b1");
         assert_eq!(
@@ -245,7 +251,7 @@ mod tests {
     #[test]
     fn expired_plans_cannot_be_applied() {
         let store = PendingStore::new(Duration::ZERO);
-        let c = store.insert(action(), "x".into(), json!({})).unwrap();
+        let c = store.insert(approved(), "x".into(), json!({})).unwrap();
         assert_eq!(
             store.peek(&c.token).unwrap_err(),
             PendingError::Expired(c.token.clone())
@@ -260,8 +266,8 @@ mod tests {
     #[test]
     fn discard_and_list() {
         let store = PendingStore::new(Duration::from_secs(60));
-        let a = store.insert(action(), "a".into(), json!({})).unwrap();
-        let _b = store.insert(action(), "b".into(), json!({})).unwrap();
+        let a = store.insert(approved(), "a".into(), json!({})).unwrap();
+        let _b = store.insert(approved(), "b".into(), json!({})).unwrap();
         assert_eq!(store.list().len(), 2);
         assert!(store.discard(&a.token));
         assert!(!store.discard(&a.token));
@@ -272,10 +278,10 @@ mod tests {
     fn store_is_bounded() {
         let store = PendingStore::new(Duration::from_secs(60));
         for _ in 0..MAX_PENDING {
-            store.insert(action(), "x".into(), json!({})).unwrap();
+            store.insert(approved(), "x".into(), json!({})).unwrap();
         }
         assert_eq!(
-            store.insert(action(), "x".into(), json!({})).unwrap_err(),
+            store.insert(approved(), "x".into(), json!({})).unwrap_err(),
             PendingError::Full
         );
     }

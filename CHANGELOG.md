@@ -16,6 +16,23 @@ All notable changes to this project are documented here. The format follows
   `done: false`. It retries transient errors (network, 5xx, 429; gives up after 3 in a row)
   and sends progress notifications when the client provides a progress token.
   `confirm_change` points to it in its follow-up hints.
+- `VINYLDNS_MCP_TOOLS`: registers only the listed tools and groups (`all`, `read`, `write`,
+  `admin`, `dns`, `wait`). It can only narrow the tool set. Unknown names, and write or admin
+  tools that the settings leave off, stop startup. `plan_*` tools bring `confirm_change`,
+  `discard_pending_change` and `list_pending_changes` with them.
+- `VINYLDNS_MCP_POLICY_FILE`: a TOML write policy with writable and read-only zones, allowed
+  record types, TTL bounds and a maximum batch size, on top of VinylDNS permissions. It is
+  checked when a plan is made and again before it is applied, and all plan tools and admin
+  tools are covered. Batch changes are matched to the zone VinylDNS would use, including
+  classless IPv4 and IPv6 reverse zones. Zone lookup failures refuse the plan. The server's
+  instructions summarize the active policy. See `docs/POLICY.md`.
+
+### Fixed
+- `plan_update_record_set` and `plan_delete_record_set` refuse a record set that does not
+  belong to the given zone. VinylDNS 0.20.2 deletes a record set by ID and authorizes the
+  delete against the zone in the URL, so a record set in another zone could be deleted.
+  `plan_delete_record_set` also refuses a reply without a record set, instead of planning a
+  delete of nothing.
 
 ### Changed
 - End-to-end test fixtures use UUID zone IDs, since non-UUID values are now treated as names.
