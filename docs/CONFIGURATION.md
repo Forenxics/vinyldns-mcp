@@ -18,6 +18,8 @@ message that names the variable.
 | `VINYLDNS_SIGNING_SERVICE` | no | `VinylDNS` | Service name in the credential scope. VinylDNS does not check it. |
 | `VINYLDNS_MCP_DNS_NAMESERVERS` | no | – | Comma-separated nameservers for the DNS cross-check (`10.0.0.53`, `ns1.example.com:5300`, …). When unset, each zone's nameservers are discovered from its NS records. Set this when the authoritative servers aren't reachable by their public names, e.g. hidden primaries or split-horizon DNS. |
 | `VINYLDNS_MCP_DNS_TIMEOUT_SECS` | no | `3` | Timeout for each DNS query made by the cross-check. |
+| `VINYLDNS_MCP_TOOLS` | no | – | Comma-separated tool names and groups (`all`, `read`, `write`, `admin`, `dns`, `wait`) to register. Narrows the tool set; it cannot enable write or admin tools that the settings above leave off. See [POLICY.md](POLICY.md). |
+| `VINYLDNS_MCP_POLICY_FILE` | no | – | Path to a TOML policy file that limits writes by zone, record type, TTL and batch size. Read once at startup. See [POLICY.md](POLICY.md). |
 | `VINYLDNS_MCP_LOG` | no | `info` | Log filter in [`tracing` `EnvFilter`](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html) syntax, e.g. `debug` or `vinyldns_mcp=debug`. Logs go to **stderr**, because stdout carries the MCP protocol. |
 | `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` | no | – | Standard proxy variables. The system proxy configuration is honored. |
 
@@ -48,9 +50,18 @@ VINYLDNS_MCP_ENABLE_ADMIN=true
 VINYLDNS_MCP_CONFIRMATION=elicit
 ```
 
-Only enable this for users who administer zones or review batch changes.
+Only enable the admin tools for users who administer zones or review batch changes.
 Approving and rejecting batch changes also needs a VinylDNS support or super
 user.
+
+**An agent with a narrow job:** register only the tools it needs, and limit
+where it can write.
+
+```
+VINYLDNS_MCP_ENABLE_WRITES=true
+VINYLDNS_MCP_TOOLS=read,wait,plan_create_record_set
+VINYLDNS_MCP_POLICY_FILE=/etc/vinyldns-mcp/policy.toml
+```
 
 ## Notes
 

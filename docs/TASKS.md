@@ -20,6 +20,7 @@ When a task finishes, its stage is set to **Completed** and the date is recorded
 | 2026-12-17 | Backlog: tasks 34-49 added as optional, unscheduled ideas |
 | 2026-12-17 | PR #7 (tasks 26, 27) merged; twin review adopted for all work (`CLAUDE.md`); first twin review led to the `zone_change` redesign |
 | 2026-12-18 | PR #8 (twin-review fixes, `CLAUDE.md`) merged; `CLAUDE.md` wording clarified at the owner's request |
+| 2026-12-18 | PR #9 merged; tasks 28 and 29 (tool allowlist, write policy) built after two twin reviews; VinylDNS wrong-zone delete flaw found |
 
 ## Tasks
 
@@ -60,8 +61,8 @@ When a task finishes, its stage is set to **Completed** and the date is recorded
 | 25 | Optional: offer the server upstream to the VinylDNS project | Waiting | |
 | 26 | v0.3.0: accept zone names wherever a zone ID is taken (looked up automatically); fewer ID mix-ups, especially for small local models | Completed | 2026-12-17 |
 | 27 | v0.3.0: `wait_for_change` tool: poll a record set or batch change until Complete or Failed, instead of the model looping itself | Completed | 2026-12-18 |
-| 28 | v0.3.0: tool allowlist setting (`VINYLDNS_MCP_TOOLS=...`): register only the tools a given agent needs | Waiting (scheduled for v0.3.0) | |
-| 29 | v0.3.0: local policy file: allowed zones, record types, TTL bounds and maximum changes per confirmation, plus read-only zone allowlists, on top of VinylDNS permissions | Waiting (scheduled for v0.3.0) | |
+| 28 | v0.3.0: tool allowlist setting (`VINYLDNS_MCP_TOOLS=...`): register only the tools a given agent needs | Testing (branch feat/allowlist-policy, awaiting PR) | |
+| 29 | v0.3.0: local policy file: allowed zones, record types, TTL bounds and maximum changes per confirmation, plus read-only zone allowlists, on top of VinylDNS permissions | Testing (branch feat/allowlist-policy, awaiting PR) | |
 | 30 | v0.3.0: run the live quickstart smoke tests (records, admin, DNS) in CI on every pull request | Waiting (scheduled for v0.3.0) | |
 | 31 | v0.3.0: `cargo audit` / `cargo deny` in CI and Dependabot for dependency and GitHub Actions updates | Waiting (scheduled for v0.3.0) | |
 | 32 | v0.3.0: forward/reverse consistency check (A/AAAA records without a matching PTR, PTRs that don't resolve back) | Waiting (scheduled for v0.3.0) | |

@@ -11,6 +11,11 @@ looked up with `GET /zones/name/{name}`. That costs one extra API call. Plans
 always store the resolved UUID. An unknown name is a tool error that suggests
 `list_zones`. Record set, change and batch change IDs must still be UUIDs.
 
+Which tools exist depends on `VINYLDNS_MCP_ENABLE_WRITES`,
+`VINYLDNS_MCP_ENABLE_ADMIN` and the allowlist `VINYLDNS_MCP_TOOLS`. When a write
+policy is set (`VINYLDNS_MCP_POLICY_FILE`), plans that break it fail with a
+`policy:` error. See [POLICY.md](POLICY.md).
+
 Each tool carries MCP annotations (`readOnlyHint`, `destructiveHint`,
 `openWorldHint`), so clients can treat read and write tools differently, for
 example by auto-approving reads only.
@@ -57,8 +62,8 @@ it back as `start_from`.
 | Tool | Parameters | Checks done before returning a plan |
 |---|---|---|
 | `plan_create_record_set` | `zone_id`, `name`, `record_type`, `ttl`, `records[]`, `owner_group_id?` | Record type supported (SOA rejected); TTL ≥ 30; the fields each record type needs; one record per CNAME; zone exists; warns if a record set with the same name and type already exists, or if a shared zone has no owner group |
-| `plan_update_record_set` | `zone_id`, `record_set_id`, `ttl?`, `records?`, `owner_group_id?` | Fetches the current record set; fields you omit, **including `ownerGroupId`**, are carried over; refuses no-op updates; returns `before`/`after` |
-| `plan_delete_record_set` | `zone_id`, `record_set_id` | Fetches the record set and shows it in full under `will_delete` |
+| `plan_update_record_set` | `zone_id`, `record_set_id`, `ttl?`, `records?`, `owner_group_id?` | Fetches the current record set and checks it belongs to `zone_id`; fields you omit, **including `ownerGroupId`**, are carried over; refuses no-op updates; returns `before`/`after` |
+| `plan_delete_record_set` | `zone_id`, `record_set_id` | Fetches the record set, checks it belongs to `zone_id`, and shows it in full under `will_delete` |
 | `plan_batch_change` | `changes[]` (`change_type`: `Add` or `DeleteRecordSet`, `input_name`, `record_type`, `ttl?`, `record?`), `comments?`, `owner_group_id?`, `scheduled_time?`, `allow_manual_review?` (default `true`) | Each `Add` has a valid `record`; TTLs; renders a readable change list. VinylDNS does the full validation when the batch is submitted. |
 | `plan_cancel_batch_change` | `id` | Batch change exists and is in `PendingReview` |
 | `confirm_change` | `token` | See below |

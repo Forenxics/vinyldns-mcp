@@ -529,7 +529,8 @@ async fn progress_notifications_are_sent_when_requested() {
     let cfg = config(&api, false, ConfirmationMode::Auto);
     let (server_io, client_io) = tokio::io::duplex(64 * 1024);
     let server =
-        vinyldns_mcp::server::VinylDnsServer::new(&cfg, vinyldns_mcp::client::VinylDnsClient::new(&cfg).unwrap());
+        vinyldns_mcp::server::VinylDnsServer::new(&cfg, vinyldns_mcp::client::VinylDnsClient::new(&cfg).unwrap())
+            .unwrap();
     tokio::spawn(async move {
         if let Ok(running) = server.serve(server_io).await {
             let _ = running.waiting().await;

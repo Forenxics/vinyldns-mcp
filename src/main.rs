@@ -25,6 +25,8 @@ OPTIONAL ENVIRONMENT:
     VINYLDNS_HTTP_TIMEOUT_SECS     API request timeout (default 30)
     VINYLDNS_MCP_DNS_NAMESERVERS   nameservers for the DNS cross-check (default: from NS records)
     VINYLDNS_MCP_DNS_TIMEOUT_SECS  timeout per DNS query (default 3)
+    VINYLDNS_MCP_TOOLS             tools to register: names and/or groups all, read, write, admin, dns, wait
+    VINYLDNS_MCP_POLICY_FILE       TOML file limiting writes by zone, record type, TTL and batch size
     VINYLDNS_MCP_LOG               log filter, logs go to stderr (default info)
 
 Documentation: docs/CONFIGURATION.md and docs/TOOLS.md in the source repository.";
@@ -69,10 +71,8 @@ async fn main() -> anyhow::Result<()> {
     );
 
     let client = VinylDnsClient::new(&config).context("failed to build HTTP client")?;
-    let service = VinylDnsServer::new(&config, client)
-        .serve(stdio())
-        .await
-        .context("MCP handshake failed")?;
+    let server = VinylDnsServer::new(&config, client).map_err(anyhow::Error::msg)?;
+    let service = server.serve(stdio()).await.context("MCP handshake failed")?;
     service.waiting().await?;
     Ok(())
 }

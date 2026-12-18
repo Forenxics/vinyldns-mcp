@@ -30,7 +30,18 @@ seeing exactly what will change and approving it.**
    the record's owner group. `plan_update_zone` does the same for zones,
    where VinylDNS would otherwise clear the connection, ACL rules and backend
    of a zone if they were missing from an update.
-7. **Guards on the most destructive actions.** `plan_delete_zone` requires the
+7. **Narrower tools and a local write policy.** `VINYLDNS_MCP_TOOLS` registers
+   only the tools an agent needs, and `VINYLDNS_MCP_POLICY_FILE` limits writes
+   to chosen zones, record types, TTLs and batch sizes, on top of VinylDNS's
+   permissions. The policy is checked when a plan is made and again before it
+   is applied. See [POLICY.md](POLICY.md).
+8. **Record sets must belong to the zone given.** Update and delete plans
+   refuse a record set whose `zoneId` is not the zone in the request. VinylDNS
+   0.20.2 looks up the record set for a delete by ID alone and authorizes the
+   delete against the zone in the URL. So without this check, a record set in
+   a zone you can't change could be deleted through a zone you can (verified
+   live on the quickstart).
+9. **Guards on the most destructive actions.** `plan_delete_zone` requires the
    zone's name to be typed again, and its preview states that the zone will
    be abandoned. ACL rule removal resolves the exact stored rule, so the model
    cannot remove a different rule by accident.

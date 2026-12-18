@@ -126,6 +126,7 @@ for the threat model and recommended client settings.
 - [Configuration reference](docs/CONFIGURATION.md)
 - [Tool reference](docs/TOOLS.md)
 - [Security model](docs/SECURITY.md)
+- [Tool allowlist and write policy](docs/POLICY.md)
 - [Development guide](docs/DEVELOPMENT.md): building, testing, the live smoke test, and how request signing is verified
 - [Releasing](docs/RELEASING.md): published binaries and the release process
 - [Project status](docs/PROJECT_STATUS.md) and [task list](docs/TASKS.md)
