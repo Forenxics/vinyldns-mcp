@@ -2,12 +2,13 @@
 
 _Updated at the end of every working session._
 
-## Current state: v0.2.0 released; v0.3.0 in progress (tasks 26 and 27 done; 28 and 29 in testing; next: tasks 30 and 31)
+## Current state: v0.2.0 released; v0.3.0 in progress (tasks 26-29 done; next: tasks 30 and 31)
 
 **Last session: 2026-12-18 (session 7: tool allowlist and write policy, tasks 28 and 29)**
 
 ### Done this session
 - PR #9 merged: the `CLAUDE.md` wording changes.
+- PR #10 merged (tasks 28 and 29) after all 5 CI checks passed.
 - Owner decisions for tasks 28 and 29: the policy limits writes only; the policy file is TOML;
   the allowlist takes tool names plus groups (no deny list); settings are read at startup only.
 - Task 28, `VINYLDNS_MCP_TOOLS`: groups `all`, `read`, `write`, `admin`, `dns`, `wait`. It can
@@ -107,7 +108,7 @@ _Updated at the end of every working session._
 2. Try the released binary in Claude Code or Claude Desktop with a real user (task 17).
 3. v0.3.0, in suggested order:
    - zone names instead of IDs and `wait_for_change` (tasks 26, 27): done (PRs #7 and #8);
-   - tool allowlist and local policy file (28, 29): built and tested, awaiting PR;
+   - tool allowlist and local policy file (28, 29): done (PR #10);
    - live smoke tests and `cargo audit` in CI (30, 31): protect everything else;
    - forward/reverse and lame-delegation checks (32, 33);
    - HTTP transport (22), which needs a per-user authentication design.
