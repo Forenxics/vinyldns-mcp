@@ -2,9 +2,9 @@
 
 _Updated at the end of every working session._
 
-## Current state: v0.2.0 released; v0.3.0 in progress (task 26 done; task 27 reworked after twin review, awaiting PR)
+## Current state: v0.2.0 released; v0.3.0 in progress (tasks 26 and 27 done; next: tasks 28 and 29)
 
-**Last session: 2026-12-17 (session 6: v0.3.0 plan, zone names, wait_for_change, twin review)**
+**Last session: 2026-12-17 to 2026-12-18 (session 6: v0.3.0 plan, zone names, wait_for_change, twin review)**
 
 ### Done this session
 - Agreed the v0.3.0 plan (tasks 22, 26-33) and backlog (34-49); merged as PR #6. GitHub's
@@ -30,6 +30,9 @@ _Updated at the end of every working session._
     history. So deletes keep `zone_deleted`.
   - Open: zone names with `/` and mixed case are allowed by VinylDNS but unverified
     (task 51).
+- PR #8 merged (twin-review fixes and `CLAUDE.md`). At the owner's request, `CLAUDE.md` was
+  clarified: who sends a disagreement back to the twin and that its second answer is final,
+  and that a NoMac macOS run is recorded in the PR.
 - Tests: 85 pass. Clippy is clean and the build works on Rust 1.89.
   - Twin's final check found one must-fix, now fixed: after a transient error the wait skipped
     its deadline check, and a hanging poll could overrun the timeout. Each poll is now limited
@@ -70,8 +73,7 @@ _Updated at the end of every working session._
 1. Owner: create tag `v0.1.0` on commit `b88d355` (task 16c), so the changelog's 0.1.0 link works.
 2. Try the released binary in Claude Code or Claude Desktop with a real user (task 17).
 3. v0.3.0, in suggested order:
-   - zone names instead of IDs (task 26): done. `wait_for_change` (task 27): reworked after the
-     twin review, awaiting PR;
+   - zone names instead of IDs and `wait_for_change` (tasks 26, 27): done (PRs #7 and #8);
    - tool allowlist and local policy file (28, 29): safe delegation, which the shared HTTP
      transport will need anyway;
    - live smoke tests and `cargo audit` in CI (30, 31): protect everything else;

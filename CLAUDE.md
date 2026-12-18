@@ -17,8 +17,9 @@ How it works:
 3. **Author challenges the twin**: every finding is verified against the code,
    tests or the live API before it is accepted. Wrong or speculative findings
    are rejected with the reason; real ones are fixed.
-4. Disagreements that remain after one exchange go back to the twin once. Any
-   that are still open go to the owner with both positions.
+4. If the author disagrees with a finding, the author sends the disagreement,
+   with its evidence, back to the twin once. The twin's second answer is final:
+   any point still open after it goes to the owner with both positions.
 5. The PR description records the twin review: what was challenged, what
    changed, and what was rejected and why.
 
@@ -35,7 +36,8 @@ When to run it:
   Completed).
 - Every change goes through a branch and a PR; CI must be green before merging.
   If GitHub cancels the macOS job for lack of a runner, the macOS checks can be
-  run on a NoMac Mac instead, with the owner's agreement.
+  run on a NoMac Mac instead, with the owner's agreement. Record that run in the
+  PR (commit, commands, results, cost), because GitHub's own macOS check stays red.
 - Before pushing: `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`,
   `cargo test --locked`; for workflow changes also `actionlint`.
 - Behaviour that depends on VinylDNS is also tested live against the quickstart
