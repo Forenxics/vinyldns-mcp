@@ -442,7 +442,7 @@ impl VinylDnsServer {
 
     /// Executes zone and review actions for [`VinylDnsServer::apply`].
     pub(super) async fn apply_admin(&self, action: &PlannedAction) -> (Result<Value, ApiError>, &'static str) {
-        const ZONE_FOLLOW_UP: &str = "Zone changes are processed asynchronously: call wait_for_change with kind zone_active and the zone, or check list_zone_changes.";
+        const ZONE_FOLLOW_UP: &str = "Zone changes are processed asynchronously: call wait_for_change with kind zone_change, the zone and this change's id.";
         match action {
             PlannedAction::ApproveBatchChange { batch_change_id, body } => (
                 self.client
@@ -473,7 +473,7 @@ impl VinylDnsServer {
                 self.client
                     .post(&format!("zones/{}/sync", segment(zone_id)), &[], None)
                     .await,
-                "Sync started; the zone shows status Syncing until it finishes. Call wait_for_change with kind zone_active.",
+                "Sync queued: call wait_for_change with kind zone_change, the zone and this change's id to see whether it Synced or Failed.",
             ),
             PlannedAction::DeleteZone { zone_id } => (
                 self.client.delete(&format!("zones/{}", segment(zone_id)), None).await,

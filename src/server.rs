@@ -1143,7 +1143,7 @@ impl VinylDnsServer {
                 .map(str::to_string)
                 .ok_or_else(|| tool_error(format!("unexpected VinylDNS response when looking up zone {name}"))),
             Err(e) if e.status().map(|s| s.as_u16()) == Some(404) => Err(tool_error(format!(
-                "no zone named {name} is visible to this user; check the name with list_zones"
+                "no zone named {name} exists in VinylDNS; check the name with list_zones"
             ))),
             Err(e) => Err(api_error(e)),
         }
