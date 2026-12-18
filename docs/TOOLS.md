@@ -139,8 +139,9 @@ Read-only helpers that are always available: `list_deleted_zones`
    - the user confirms → continue;
    - the user declines → the plan is discarded and nothing is applied;
    - the user dismisses the dialog → nothing is applied and the plan stays pending;
-   - the client has no elicitation support → `auto` continues (relying on the client's
-     tool approval prompt), while `elicit` refuses.
+   - the client has no elicitation support, or uses MCP protocol 2026-07-28 or later
+     (where a server may not send the client requests) → `auto` continues (relying on the
+     client's tool approval prompt), while `elicit` refuses.
 3. Removes the token (each token can be used once) and makes the signed API call.
 4. Returns the VinylDNS response and how to follow it up. Changes are
    asynchronous: call `wait_for_change` to wait for the result.

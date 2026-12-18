@@ -14,10 +14,10 @@
 //! The region and service name are part of the credential scope but are not
 //! checked by VinylDNS, so any stable values work.
 
-use chrono::{DateTime, Utc};
 use hmac::{Hmac, KeyInit, Mac};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use sha2::{Digest, Sha256};
+use std::time::{SystemTime, UNIX_EPOCH};
 use url::Url;
 
 const ALGORITHM: &str = "AWS4-HMAC-SHA256";
@@ -77,9 +77,9 @@ impl Signer {
     }
 
     /// Produces the `Authorization` and `X-Amz-Date` headers for a request.
-    pub fn sign(&self, method: &str, url: &Url, body: &[u8], now: DateTime<Utc>) -> SignedHeaders {
-        let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
-        let date = now.format("%Y%m%d").to_string();
+    pub fn sign(&self, method: &str, url: &Url, body: &[u8], now: SystemTime) -> SignedHeaders {
+        let amz_date = amz_date(now);
+        let date = amz_date[..8].to_string();
         let scope = format!("{date}/{}/{}/aws4_request", self.region, self.service);
 
         let canonical = canonical_request(method, url, &amz_date, body);
@@ -144,13 +144,89 @@ fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
     mac.finalize().into_bytes().to_vec()
 }
 
+/// Formats a time as the UTC `x-amz-date` value, `YYYYMMDDTHHMMSSZ`. Times
+/// before 1970 are clamped to the epoch; the clock is never that far off.
+fn amz_date(now: SystemTime) -> String {
+    let secs = now.duration_since(UNIX_EPOCH).map_or_else(
+        |_| {
+            tracing::warn!("system clock is before 1970; request signatures will be rejected");
+            0
+        },
+        |d| d.as_secs(),
+    );
+    let (days, rem) = (secs / 86_400, secs % 86_400);
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}{month:02}{day:02}T{:02}{:02}{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+/// Converts days since 1970-01-01 to a proleptic Gregorian (year, month, day),
+/// using Howard Hinnant's `civil_from_days` algorithm.
+fn civil_from_days(days: u64) -> (u64, u64, u64) {
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z % 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + u64::from(month <= 2);
+    (year, month, day)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use std::time::Duration;
 
-    fn fixed_time() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2015, 8, 30, 12, 36, 0).unwrap()
+    /// 2015-08-30T12:36:00Z, the time used by the AWS SigV4 test suite.
+    fn fixed_time() -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(1_440_938_160)
+    }
+
+    #[test]
+    fn formats_amz_dates() {
+        let at = |secs| amz_date(UNIX_EPOCH + Duration::from_secs(secs));
+        assert_eq!(amz_date(fixed_time()), "20150830T123600Z");
+        assert_eq!(at(0), "19700101T000000Z");
+        assert_eq!(at(951_782_400), "20000229T000000Z"); // leap day in a year divisible by 400
+        assert_eq!(at(4_107_542_399), "21000228T235959Z"); // 2100 is not a leap year
+        assert_eq!(at(4_107_542_400), "21000301T000000Z");
+        assert_eq!(at(1_798_761_599), "20261231T235959Z");
+        assert_eq!(amz_date(UNIX_EPOCH - Duration::from_secs(1)), "19700101T000000Z");
+    }
+
+    /// Every day from 1970 to about 2380 follows the previous one, and
+    /// February has 29 days exactly in Gregorian leap years.
+    #[test]
+    fn civil_dates_are_consecutive() {
+        let leap = |y: u64| (y.is_multiple_of(4) && !y.is_multiple_of(100)) || y.is_multiple_of(400);
+        let days_in = |y: u64, m: u64| match m {
+            2 if leap(y) => 29,
+            2 => 28,
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        };
+        let mut prev = civil_from_days(0);
+        assert_eq!(prev, (1970, 1, 1));
+        for days in 1..=150_000 {
+            let (y, m, d) = prev;
+            let expected = if d < days_in(y, m) {
+                (y, m, d + 1)
+            } else if m < 12 {
+                (y, m + 1, 1)
+            } else {
+                (y + 1, 1, 1)
+            };
+            let got = civil_from_days(days);
+            assert_eq!(got, expected, "day {days}");
+            prev = got;
+        }
     }
 
     /// The `get-vanilla` case from the AWS SigV4 test suite.

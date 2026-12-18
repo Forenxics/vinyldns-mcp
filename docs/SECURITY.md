@@ -51,7 +51,9 @@ seeing exactly what will change and approving it.**
 - **Never auto-approve `confirm_change`** in your MCP client. Auto-approving
   read tools (`readOnlyHint: true`) is fine.
 - Prefer `VINYLDNS_MCP_CONFIRMATION=elicit` when your client supports
-  elicitation.
+  elicitation and uses an MCP protocol before 2026-07-28. On 2026-07-28 or
+  later a server may not send the client requests, so `elicit` refuses every
+  change (support is planned as task 53).
 - Use a dedicated VinylDNS user with the smallest set of zone access it needs.
 - Keep `VINYLDNS_SECRET_KEY` out of shared config files. Most MCP clients
   accept environment variables, or a wrapper script that reads the key from
@@ -84,6 +86,13 @@ up.
   preview and confirmation dialog. Encrypted keys that VinylDNS returns for
   existing zones are also redacted. Prefer `backend_id` over explicit keys,
   so secrets don't have to pass through the conversation at all.
+
+## Dependencies
+
+CI runs `cargo deny` on every pull request and daily. It fails on RustSec
+advisories, licenses outside the allowed list, and crates from anywhere other
+than crates.io (see `deny.toml` and [DEVELOPMENT.md](DEVELOPMENT.md)).
+Dependabot proposes updates weekly.
 
 ## Reporting vulnerabilities
 

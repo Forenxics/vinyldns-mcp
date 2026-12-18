@@ -180,7 +180,14 @@ async fn zone_check_reports_each_kind_of_drift() {
             Record::from_rdata(
                 Name::from_ascii("big.example.com.").unwrap(),
                 300,
-                RData::TXT(TXT::new(vec!["a".repeat(255), "tail".into()])),
+                RData::TXT(
+                    TXT::try_new(
+                        ["a".repeat(255), "tail".to_string()]
+                            .into_iter()
+                            .map(String::into_bytes),
+                    )
+                    .unwrap(),
+                ),
             ),
         ],
         vec!["big.example.com."],

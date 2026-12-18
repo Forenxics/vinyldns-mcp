@@ -4,11 +4,11 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use rmcp::{
-    ErrorData as McpError, Peer, RoleServer, ServerHandler,
+    ErrorData as McpError, RoleServer, ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
-    model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig},
+    model::{CallToolResult, ContentBlock, Implementation, ProtocolVersion, ServerCapabilities, ServerConfig},
     schemars::{self, JsonSchema},
-    service::ElicitationError,
+    service::{ElicitationError, RequestContext},
     tool, tool_handler, tool_router,
 };
 use serde::{Deserialize, Serialize};
@@ -579,6 +579,32 @@ fn fqdn(name: &str, zone_name: &str) -> String {
         name.to_string()
     } else {
         format!("{name}.{zone}")
+    }
+}
+
+/// True for MCP protocol 2026-07-28 and later, where a server may not send
+/// requests (such as elicitation) to the client. The same check rmcp makes.
+fn forbids_server_requests(version: Option<&ProtocolVersion>) -> bool {
+    version.is_some_and(|v| *v >= ProtocolVersion::V_2026_07_28)
+}
+
+/// True when the client cannot be asked through elicitation at all, as opposed
+/// to a request that failed. Two cases:
+/// - the client did not declare the elicitation capability;
+/// - the client uses MCP protocol 2026-07-28 or later, where servers may not
+///   send requests to the client (rmcp refuses with `invalid_request` before
+///   checking capabilities; the protocol replaces this with `InputRequiredResult`).
+///   `confirm_change` checks the version first; matching rmcp's wording here
+///   is a fallback, guarded by the end-to-end test
+///   `new_protocol_clients_fall_back_like_clients_without_elicitation`.
+fn elicitation_unavailable(e: &ElicitationError) -> bool {
+    match e {
+        ElicitationError::CapabilityNotSupported => true,
+        ElicitationError::Service(rmcp::service::ServiceError::McpError(err)) => {
+            err.code == rmcp::model::ErrorCode::INVALID_REQUEST
+                && err.message.contains("server-to-client requests are not allowed")
+        }
+        _ => false,
     }
 }
 
@@ -1315,7 +1341,11 @@ impl VinylDnsServer {
             open_world_hint = true
         )
     )]
-    async fn confirm_change(&self, Parameters(p): Parameters<TokenParam>, peer: Peer<RoleServer>) -> ToolResult {
+    async fn confirm_change(
+        &self,
+        Parameters(p): Parameters<TokenParam>,
+        ctx: RequestContext<RoleServer>,
+    ) -> ToolResult {
         let change = match self.pending.peek(&p.token) {
             Ok(c) => c,
             Err(e) => return tool_error(e.to_string()),
@@ -1327,7 +1357,15 @@ impl VinylDnsServer {
                 change.summary,
                 serde_json::to_string_pretty(&change.preview).unwrap_or_default()
             );
-            match peer.elicit::<ConfirmDecision>(message).await {
+            // On protocol 2026-07-28 or later a server may not send the client
+            // requests, so don't try: rmcp would refuse. The error-message check
+            // in `elicitation_unavailable` is only a fallback for this.
+            let decision = if forbids_server_requests(ctx.protocol_version().as_ref()) {
+                Err(ElicitationError::CapabilityNotSupported)
+            } else {
+                ctx.peer.elicit::<ConfirmDecision>(message).await
+            };
+            match decision {
                 Ok(Some(ConfirmDecision { confirm: true })) => {}
                 Ok(_) | Err(ElicitationError::UserDeclined) => {
                     self.pending.discard(&p.token);
@@ -1338,13 +1376,15 @@ impl VinylDnsServer {
                         "The user dismissed the confirmation; nothing was applied. The plan is still pending.",
                     );
                 }
-                Err(ElicitationError::CapabilityNotSupported) if self.confirmation == ConfirmationMode::Auto => {
-                    tracing::info!("client lacks elicitation support; relying on tool-call approval");
+                Err(e) if elicitation_unavailable(&e) && self.confirmation == ConfirmationMode::Auto => {
+                    tracing::info!(reason = %e, "elicitation unavailable; relying on the client's tool-call approval");
                 }
-                Err(ElicitationError::CapabilityNotSupported) => {
+                Err(e) if elicitation_unavailable(&e) => {
                     return tool_error(
                         "This server requires interactive confirmation (VINYLDNS_MCP_CONFIRMATION=elicit), \
-                         but the MCP client does not support elicitation. Nothing was applied.",
+                         but this MCP client cannot be asked: it does not support elicitation, or it uses MCP \
+                         protocol 2026-07-28 or later, where a server can no longer send it requests during a \
+                         tool call. Nothing was applied.",
                     );
                 }
                 Err(e) => return tool_error(format!("confirmation failed: {e}; nothing was applied")),
@@ -1754,6 +1794,28 @@ mod tests {
         assert!(notes[0].contains("added"));
         let (_, notes) = select_tools(&all, &groups, Some(&["confirm_change".to_string()]), true, false).unwrap();
         assert!(notes[0].contains("nothing to confirm"));
+    }
+
+    #[test]
+    fn forbids_server_requests_from_protocol_2026_07_28() {
+        assert!(!forbids_server_requests(None));
+        assert!(!forbids_server_requests(Some(&ProtocolVersion::V_2025_11_25)));
+        assert!(forbids_server_requests(Some(&ProtocolVersion::V_2026_07_28)));
+    }
+
+    #[test]
+    fn elicitation_unavailable_covers_new_protocol_refusals_only() {
+        use rmcp::model::ErrorData;
+        use rmcp::service::ServiceError;
+        assert!(elicitation_unavailable(&ElicitationError::CapabilityNotSupported));
+        let refused = ServiceError::McpError(ErrorData::invalid_request(
+            "server-to-client requests are not allowed on protocol 2026-07-28 or later; return InputRequiredResult instead",
+            None,
+        ));
+        assert!(elicitation_unavailable(&ElicitationError::Service(refused)));
+        let other = ServiceError::McpError(ErrorData::invalid_request("something else", None));
+        assert!(!elicitation_unavailable(&ElicitationError::Service(other)));
+        assert!(!elicitation_unavailable(&ElicitationError::UserDeclined));
     }
 
     #[test]

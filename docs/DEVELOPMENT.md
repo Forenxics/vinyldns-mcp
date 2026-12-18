@@ -44,7 +44,45 @@ cargo test                    # unit + end-to-end tests (no network needed)
 cargo build --release
 ```
 
-CI (`.github/workflows/ci.yml`) runs the same checks.
+CI runs on every pull request and on pushes to `main`:
+
+| Workflow | What it checks |
+|---|---|
+| `ci.yml` | `cargo fmt`, clippy and tests on Linux, macOS and Windows; the MSRV build (Rust 1.89); the Python scripts; actionlint |
+| `smoke.yml` | The live smoke tests against the VinylDNS quickstart in Docker (see below) |
+| `deps.yml` | `cargo deny check`: advisories, licenses, bans and sources (see "Dependency checks"). Also runs daily. |
+
+## Dependency checks
+
+`deny.toml` configures [cargo-deny](https://embarkstudios.github.io/cargo-deny/):
+
+- **Advisories:** any RustSec vulnerability, unsound crate, unmaintained crate or
+  yanked version fails the check, unless `deny.toml` ignores it with a reason
+  and a task in `docs/TASKS.md` (there are none today).
+  New advisories appear without any change here, so the check also runs daily.
+  When it fails, `cargo update -p <crate>` (or a plain `cargo update`) usually
+  fixes it. Cargo stays within Rust 1.89-compatible versions.
+- **Licenses:** only the permissive licenses listed in `deny.toml` are allowed.
+  If a new dependency brings another license, check it is compatible with
+  Apache-2.0 before adding it.
+- **Sources:** crates.io only; no git dependencies.
+- **Bans:** duplicate versions are reported as warnings, not failures.
+
+Run it locally with `cargo install cargo-deny --locked`, then `cargo deny check`.
+
+Dependabot (`.github/dependabot.yml`) opens weekly pull requests: compatible
+cargo updates are grouped into one, major updates come separately, and GitHub
+Actions updates are grouped. Dependabot doesn't know the MSRV, so an update
+that needs a newer Rust shows up as a red MSRV check; pin or skip it.
+
+Actions owned by GitHub and the common Rust actions (`dtolnay/rust-toolchain`,
+`Swatinem/rust-cache`) are pinned to a major tag and kept current by
+Dependabot. Other third-party actions are pinned to a full commit SHA, with the
+tag in a comment.
+
+`rmcp` is built with `default-features = false` so that it doesn't pull in
+`chrono`. When updating `rmcp`, check that the features listed in `Cargo.toml`
+still cover what the server and the tests use.
 
 ## Request signing and how it is verified
 
@@ -75,11 +113,25 @@ signed, which avoids differences in how `content-type` is canonicalized.
 ## Live smoke test against the VinylDNS quickstart
 
 ```sh
-# in a vinyldns/vinyldns checkout
-cd quickstart && ./quickstart-vinyldns.sh --api
-# in this repo
-cargo build --release && scripts/smoke_test.py target/release/vinyldns-mcp
+# start the quickstart (needs Docker and a vinyldns/vinyldns checkout)
+scripts/quickstart_up.sh ../vinyldns
+# run the suites, in the same order as CI
+cargo build
+scripts/smoke_test.py target/debug/vinyldns-mcp
+scripts/smoke_test_dns.py --drift-container vinyldns-api-integration target/debug/vinyldns-mcp
+scripts/smoke_test_admin.py target/debug/vinyldns-mcp
+scripts/smoke_test_policy.py target/debug/vinyldns-mcp
 ```
+
+`scripts/quickstart_up.sh` starts only the API and the integration image
+(MariaDB, BIND, SQS), from images pinned by digest. It applies the IPv6 fix
+described below, and restarts the API until it answers (it exits if it starts
+before MariaDB is ready). It tags the images it builds and pulls as
+`vinyldns/build:base-test-integration-0.20.2` and `vinyldns/api:0.20.2`,
+replacing any local images with those tags. The `smoke.yml` workflow runs
+exactly these steps against VinylDNS v0.20.2 on every pull request. The suites need a fresh or
+reused quickstart, not an empty VinylDNS: they rely on its test users, BIND
+zones and keys.
 
 The script connects the `ok.` zone as the `ok` test user, then exercises the
 read tools, create/update/delete through plan and confirm (waiting for each
@@ -110,7 +162,8 @@ checks `VINYLDNS_MCP_TOOLS`, and runs a policy through zone, type, TTL and
 batch-size refusals, including a batch name that lands in the more specific
 `child.parent.com.` and a PTR that could land in the classless zone.
 
-Notes on running the quickstart in containers or CI:
+Notes on running the quickstart in containers or CI (`scripts/quickstart_up.sh`
+handles the first three):
 
 - Without IPv6, the integration image's nginx fails on `listen [::]:80`.
   Rebuild it without those lines:
@@ -120,6 +173,11 @@ Notes on running the quickstart in containers or CI:
   Database: MariaDB 10.3`). Use `vinyldns/api:0.20.2`:
   `VINYLDNS_IMAGE_VERSION=0.20.2 docker compose --env-file .env up -d --no-build api`
   (after tagging the integration image as `base-test-integration-0.20.2`).
+- On hosts with cgroup v2 (such as GitHub's Ubuntu runners), the API image's
+  JDK crashes reading container metrics (`NullPointerException` in
+  `CgroupV2Subsystem`), and every request then fails with
+  `NoClassDefFoundError: VinylDNSMetrics`. Set
+  `JAVA_TOOL_OPTIONS=-XX:-UseContainerSupport` on the `api` service.
 - The script needs the `docker-compose` command. With Compose v2 only, a shim
   that runs `exec docker compose "$@"` works.
 

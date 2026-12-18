@@ -8,9 +8,9 @@ use rmcp::{
     ClientHandler, ErrorData as McpError, RoleClient, ServiceExt,
     model::{
         CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, ElicitRequestParams, ElicitResult,
-        ElicitationAction, Implementation,
+        ElicitationAction, Implementation, ProtocolVersion,
     },
-    service::{RequestContext, RunningService},
+    service::{ClientLifecycleMode, ClientServiceExt, RequestContext, RunningService},
 };
 use serde_json::{Value, json};
 use url::Url;
@@ -50,6 +50,31 @@ impl ClientHandler for TestClient {
     }
 }
 
+/// A client on MCP protocol 2026-07-28, which has no `initialize` handshake and
+/// where servers may not send requests (such as elicitation) to the client. It
+/// declares elicitation support and would approve, so a test can tell whether
+/// the server tried to ask it.
+#[derive(Clone)]
+pub struct NewProtocolClient;
+
+impl ClientHandler for NewProtocolClient {
+    async fn create_elicitation(
+        &self,
+        _request: ElicitRequestParams,
+        _context: RequestContext<RoleClient>,
+    ) -> Result<ElicitResult, McpError> {
+        Ok(ElicitResult::new(ElicitationAction::Accept).with_content(json!({ "confirm": true })))
+    }
+
+    fn get_info(&self) -> ClientConfig {
+        ClientConfig::new(
+            ClientCapabilities::builder().enable_elicitation().build(),
+            Implementation::new("new-protocol-client", "0.0.0"),
+        )
+        .with_protocol_version(ProtocolVersion::V_2026_07_28)
+    }
+}
+
 pub fn config(api: &MockServer, enable_writes: bool, confirmation: ConfirmationMode) -> Config {
     Config {
         api_url: Url::parse(&api.uri()).unwrap(),
@@ -70,7 +95,7 @@ pub fn config(api: &MockServer, enable_writes: bool, confirmation: ConfirmationM
     }
 }
 
-pub async fn connect(cfg: Config, client: TestClient) -> RunningService<RoleClient, TestClient> {
+pub async fn connect<C: ClientHandler>(cfg: Config, client: C) -> RunningService<RoleClient, C> {
     let (server_io, client_io) = tokio::io::duplex(64 * 1024);
     let server = VinylDnsServer::new(&cfg, VinylDnsClient::new(&cfg).unwrap()).unwrap();
     tokio::spawn(async move {
@@ -81,7 +106,34 @@ pub async fn connect(cfg: Config, client: TestClient) -> RunningService<RoleClie
     client.serve(client_io).await.expect("MCP handshake")
 }
 
-pub async fn call(client: &RunningService<RoleClient, TestClient>, tool: &'static str, args: Value) -> CallToolResult {
+/// Like [`connect`], but the client starts with `server/discover` on protocol
+/// 2026-07-28 instead of the legacy `initialize` handshake.
+pub async fn connect_new_protocol(cfg: Config) -> RunningService<RoleClient, NewProtocolClient> {
+    let (server_io, client_io) = tokio::io::duplex(64 * 1024);
+    let server = VinylDnsServer::new(&cfg, VinylDnsClient::new(&cfg).unwrap()).unwrap();
+    tokio::spawn(async move {
+        if let Ok(running) = server.serve(server_io).await {
+            let _ = running.waiting().await;
+        }
+    });
+    NewProtocolClient
+        .serve_with_lifecycle(
+            client_io,
+            ClientLifecycleMode::Discover {
+                preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+            },
+        )
+        .await
+        // Discover mode never falls back to `initialize`, so success means the
+        // session runs on 2026-07-28.
+        .expect("MCP discover")
+}
+
+pub async fn call<C: ClientHandler>(
+    client: &RunningService<RoleClient, C>,
+    tool: &'static str,
+    args: Value,
+) -> CallToolResult {
     let Value::Object(args) = args else {
         panic!("args must be an object")
     };

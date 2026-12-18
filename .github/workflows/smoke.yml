@@ -1,0 +1,60 @@
+name: Live smoke tests
+
+# Runs the scripts/smoke_test*.py suites against a real VinylDNS (the
+# quickstart's API, MariaDB and BIND in Docker). See docs/DEVELOPMENT.md.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: smoke-${{ github.ref }}
+  # Supersede older runs on a pull request; let every run on main finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  smoke:
+    name: Live smoke tests (VinylDNS 0.20.2)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check out VinylDNS v0.20.2 (quickstart files only)
+        uses: actions/checkout@v7
+        with:
+          repository: vinyldns/vinyldns
+          ref: d0aea448aef8a04b97b587da022f2c2dd58bad3d # v0.20.2
+          path: vinyldns
+          persist-credentials: false
+          sparse-checkout: |
+            quickstart
+            build/docker/api
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked
+      - name: Start the VinylDNS quickstart
+        run: scripts/quickstart_up.sh vinyldns
+      - name: Records and batch changes
+        run: python3 scripts/smoke_test.py target/debug/vinyldns-mcp
+      - name: DNS cross-check, including drift made with nsupdate
+        run: python3 scripts/smoke_test_dns.py --drift-container vinyldns-api-integration target/debug/vinyldns-mcp
+      - name: Zone management and batch review
+        run: python3 scripts/smoke_test_admin.py target/debug/vinyldns-mcp
+      - name: Tool allowlist and write policy
+        run: python3 scripts/smoke_test_policy.py target/debug/vinyldns-mcp
+      - name: Container logs
+        if: failure()
+        run: |
+          docker ps -a
+          docker logs --tail 200 vinyldns-api || true
+          docker logs --tail 100 vinyldns-api-integration || true

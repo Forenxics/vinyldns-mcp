@@ -1,0 +1,24 @@
+# Dependabot version updates. Pull requests run the full CI, including the
+# MSRV (Rust 1.89) build, cargo deny and the live smoke tests, so an update
+# that breaks anything shows up red before review.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      # Compatible updates in one pull request; major updates stay separate.
+      cargo-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      github-actions:
+        patterns: ["*"]
