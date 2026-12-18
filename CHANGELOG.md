@@ -27,7 +27,35 @@ All notable changes to this project are documented here. The format follows
   classless IPv4 and IPv6 reverse zones. Zone lookup failures refuse the plan. The server's
   instructions summarize the active policy. See `docs/POLICY.md`.
 
+- CI: the live smoke tests (records, DNS cross-check, admin, policy) run against the VinylDNS
+  0.20.2 quickstart in Docker on every pull request (`smoke.yml`, `scripts/quickstart_up.sh`,
+  images pinned by digest).
+- CI: `cargo deny` checks advisories, licenses, bans and sources on every pull request and
+  daily (`deps.yml`, `deny.toml`). Dependabot opens weekly cargo and GitHub Actions updates.
+
+### Security
+- Updated dependencies to fix RustSec advisories found by the new `cargo deny` check:
+  - `rustls` 0.23.45 → 0.23.49: RUSTSEC-2026-0346, -0347, -0348 and -0349;
+  - `rustls-webpki` 0.103.15 → 0.103.17: RUSTSEC-2026-0382;
+  - `webpki-root-certs` 1.0.9 → 1.0.12: RUSTSEC-2026-0383;
+  - `rmcp` 3.5.0 → 3.16.0: RUSTSEC-2026-0457, -0461 and -0462, which affect its HTTP
+    transports and OAuth client, not used by this server;
+  - `serde_json` 1.0.151 → 1.0.157: RUSTSEC-2026-0649, -0650 and -0659;
+  - `url` 2.5.8 → 2.5.9: RUSTSEC-2026-0592;
+  - `tokio` 1.53.2 → 1.54.2: RUSTSEC-2026-0386 (unsoundness);
+  - `ctutils` 0.4.2 → 0.4.9: RUSTSEC-2026-0385.
+
+  All updates stay within Rust 1.89-compatible versions.
+- Removed the `chrono` dependency (unmaintained, RUSTSEC-2026-0543). The request signer
+  formats its UTC timestamp itself, and `rmcp` is built without its default features, which
+  pulled `chrono` in. `deny.toml` has no ignores (task 52).
+
 ### Fixed
+- `confirm_change` with clients on MCP protocol 2026-07-28 or later. From `rmcp` 3.16 a server
+  can no longer send the client requests (such as the elicitation confirmation) on these
+  protocol versions. In `auto` mode the server now relies on the client's tool-call approval,
+  as for clients without elicitation; in `elicit` mode it refuses and explains why. Nothing is
+  applied in either refusal case. Answering with `InputRequiredResult` instead is task 53.
 - `plan_update_record_set` and `plan_delete_record_set` refuse a record set that does not
   belong to the given zone. VinylDNS 0.20.2 deletes a record set by ID and authorizes the
   delete against the zone in the URL, so a record set in another zone could be deleted.

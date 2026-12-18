@@ -2,11 +2,41 @@
 
 _Updated at the end of every working session._
 
-## Current state: v0.2.0 released; v0.3.0 in progress (tasks 26-29 done; next: tasks 30 and 31)
+## Current state: v0.2.0 released; v0.3.0 in progress (tasks 26-29 done; 30, 31 and 52 in testing on `ci/smoke-and-audit`; next: 32, 33, 22)
 
-**Last session: 2026-12-18 (session 7: tool allowlist and write policy, tasks 28 and 29)**
+**Last session: 2026-12-18 (session 8: CI smoke tests and dependency checks, tasks 30 and 31)**
 
 ### Done this session
+- PR #11 merged (tracking update).
+- Task 30: `smoke.yml` runs the four live smoke suites (records, DNS cross-check with drift,
+  admin, policy) against the VinylDNS 0.20.2 quickstart in Docker on every pull request and
+  push to main. `scripts/quickstart_up.sh` starts it from images pinned by digest (about 40 s).
+- Task 31: `deps.yml` runs `cargo deny` (advisories, licenses, bans, sources; `deny.toml`) on
+  every pull request and daily. Dependabot opens weekly grouped cargo and Actions updates.
+- The first `cargo deny` run found RustSec advisories in `rustls`, `rustls-webpki`,
+  `webpki-root-certs`, `rmcp`, `serde_json`, `url`, `tokio` and `ctutils`. All fixed by
+  updating within Rust 1.89-compatible versions (listed in the CHANGELOG).
+- Twin review, round 1. The twin's must-fix: `rmcp` 3.16 refuses elicitation for clients on
+  MCP protocol 2026-07-28 or later. `confirm_change` now falls back to the client's tool-call
+  approval in `auto` mode and refuses clearly in `elicit` mode. An end-to-end test connects a
+  2026-07-28 client without `initialize` to prove both paths.
+  - Also accepted: drop `chrono` now (task 52, done: the signer formats its own timestamp,
+    and `rmcp` is built without default features), raise the `rmcp` minimum to 3.16, don't
+    cancel smoke runs on main, `persist-credentials: false`, CHANGELOG fixes.
+  - Changed from the twin's suggestion: instead of SHA-pinning every action, the pinning
+    policy is documented (GitHub and common Rust actions by major tag, others by SHA).
+- Twin review, round 2: no must-fix. Applied: user docs (README, TOOLS, CONFIGURATION,
+  SECURITY) now say `elicit` refuses new-protocol clients; `confirm_change` checks the
+  negotiated protocol version before eliciting (the rmcp error-text match is only a
+  fallback); a warning when the clock is before 1970; an exhaustive date test (150,000 days);
+  `persist-credentials: false` in `deps.yml`.
+- Proposed task 53 (owner decision): answer `confirm_change` with `InputRequiredResult` so
+  `elicit` mode works with new-protocol clients.
+- Tests: 61 unit and 67 end-to-end tests pass; clippy clean; Rust 1.89 builds; `cargo deny`
+  clean with no ignores; actionlint clean. Live on VinylDNS 0.20.2 with the new signer: all
+  four smoke suites pass.
+
+### Earlier (session 7: tool allowlist and write policy, tasks 28 and 29)
 - PR #9 merged: the `CLAUDE.md` wording changes.
 - PR #10 merged (tasks 28 and 29) after all 5 CI checks passed.
 - Owner decisions for tasks 28 and 29: the policy limits writes only; the policy file is TOML;

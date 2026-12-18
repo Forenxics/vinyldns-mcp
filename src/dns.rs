@@ -444,7 +444,7 @@ mod tests {
             (
                 "TXT",
                 json!({"text": "v=spf1 -all"}),
-                RData::TXT(TXT::new(vec!["v=spf1 ".into(), "-all".into()])),
+                RData::TXT(TXT::try_new(["v=spf1 ", "-all"].into_iter().map(|s| s.as_bytes().to_vec())).unwrap()),
             ),
         ];
         for (t, vinyl, rdata) in cases {

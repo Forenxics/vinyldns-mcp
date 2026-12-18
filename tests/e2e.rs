@@ -241,6 +241,36 @@ async fn auto_mode_falls_back_to_token_confirmation() {
     assert_eq!(applied["result"]["id"], "chg-2");
 }
 
+/// On protocol 2026-07-28 a server may not send elicitation requests, and rmcp
+/// refuses them before checking capabilities. `auto` must then fall back to the
+/// client's own tool approval, and `elicit` must refuse with a clear message.
+#[tokio::test]
+async fn new_protocol_clients_fall_back_like_clients_without_elicitation() {
+    let api = MockServer::start().await;
+    mock_zone(&api).await;
+    Mock::given(method("POST"))
+        .and(path("/zones/11111111-2222-3333-4444-555555555555/recordsets"))
+        .respond_with(ResponseTemplate::new(202).set_body_json(json!({ "id": "chg-7" })))
+        .expect(1)
+        .mount(&api)
+        .await;
+
+    let client = connect_new_protocol(config(&api, true, ConfirmationMode::Auto)).await;
+    let plan = json_of(&call(&client, "plan_create_record_set", create_args()).await);
+    let applied = json_of(&call(&client, "confirm_change", json!({ "token": plan["token"] })).await);
+    assert_eq!(applied["result"]["id"], "chg-7");
+
+    let client = connect_new_protocol(config(&api, true, ConfirmationMode::Elicit)).await;
+    let plan = json_of(&call(&client, "plan_create_record_set", create_args()).await);
+    let refused = call(&client, "confirm_change", json!({ "token": plan["token"] })).await;
+    assert_eq!(refused.is_error, Some(true), "{}", text(&refused));
+    assert!(
+        text(&refused).contains("VINYLDNS_MCP_CONFIRMATION=elicit"),
+        "{}",
+        text(&refused)
+    );
+}
+
 #[tokio::test]
 async fn create_warns_about_existing_record_set() {
     let api = MockServer::start().await;

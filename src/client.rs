@@ -1,6 +1,5 @@
 //! Minimal signed HTTP client for the VinylDNS REST API.
 
-use chrono::Utc;
 use reqwest::{Method, StatusCode};
 use serde_json::Value;
 use thiserror::Error;
@@ -127,7 +126,9 @@ impl VinylDnsClient {
             Some(b) => serde_json::to_vec(b).expect("serde_json::Value always serializes"),
             None => Vec::new(),
         };
-        let signed = self.signer.sign(method.as_str(), &url, &body_bytes, Utc::now());
+        let signed = self
+            .signer
+            .sign(method.as_str(), &url, &body_bytes, std::time::SystemTime::now());
 
         tracing::debug!(%method, %url, "calling VinylDNS");
         let mut req = self
