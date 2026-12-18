@@ -29,7 +29,8 @@ All notable changes to this project are documented here. The format follows
 
 - CI: the live smoke tests (records, DNS cross-check, admin, policy) run against the VinylDNS
   0.20.2 quickstart in Docker on every pull request (`smoke.yml`, `scripts/quickstart_up.sh`,
-  images pinned by digest).
+  images pinned by digest). The script works around a JDK crash in the API image on
+  cgroup v2 hosts.
 - CI: `cargo deny` checks advisories, licenses, bans and sources on every pull request and
   daily (`deps.yml`, `deny.toml`). Dependabot opens weekly cargo and GitHub Actions updates.
 

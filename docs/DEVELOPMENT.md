@@ -163,7 +163,7 @@ batch-size refusals, including a batch name that lands in the more specific
 `child.parent.com.` and a PTR that could land in the classless zone.
 
 Notes on running the quickstart in containers or CI (`scripts/quickstart_up.sh`
-handles the first two):
+handles the first three):
 
 - Without IPv6, the integration image's nginx fails on `listen [::]:80`.
   Rebuild it without those lines:
@@ -173,6 +173,11 @@ handles the first two):
   Database: MariaDB 10.3`). Use `vinyldns/api:0.20.2`:
   `VINYLDNS_IMAGE_VERSION=0.20.2 docker compose --env-file .env up -d --no-build api`
   (after tagging the integration image as `base-test-integration-0.20.2`).
+- On hosts with cgroup v2 (such as GitHub's Ubuntu runners), the API image's
+  JDK crashes reading container metrics (`NullPointerException` in
+  `CgroupV2Subsystem`), and every request then fails with
+  `NoClassDefFoundError: VinylDNSMetrics`. Set
+  `JAVA_TOOL_OPTIONS=-XX:-UseContainerSupport` on the `api` service.
 - The script needs the `docker-compose` command. With Compose v2 only, a shim
   that runs `exec docker compose "$@"` works.
 

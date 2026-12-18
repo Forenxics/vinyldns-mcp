@@ -35,7 +35,19 @@ echo "::endgroup::"
 echo "::group::Start containers"
 cd "${VINYLDNS_DIR}/quickstart"
 export VINYLDNS_IMAGE_VERSION=${VERSION} VINYLDNS_BASE_VERSION=latest
-docker compose --env-file .env up -d --no-build --pull never integration api
+# The API image's JDK crashes reading cgroup v2 metrics on hosts such as GitHub's
+# Ubuntu runners (NullPointerException in CgroupV2Subsystem, then every request
+# fails with NoClassDefFoundError: VinylDNSMetrics). Turning off the JVM's
+# container support avoids that code; the quickstart sets no memory limits.
+OVERRIDE=$(mktemp --suffix=.yml)
+trap 'rm -f "${OVERRIDE}"' EXIT
+cat > "${OVERRIDE}" <<'YAML'
+services:
+  api:
+    environment:
+      JAVA_TOOL_OPTIONS: "-XX:-UseContainerSupport"
+YAML
+docker compose -f docker-compose.yml -f "${OVERRIDE}" --env-file .env up -d --no-build --pull never integration api
 echo "::endgroup::"
 
 # The API exits if it starts before MariaDB is ready, so restart it until it answers.
