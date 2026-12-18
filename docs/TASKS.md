@@ -21,7 +21,7 @@ When a task finishes, its stage is set to **Completed** and the date is recorded
 | 2026-12-17 | PR #7 (tasks 26, 27) merged; twin review adopted for all work (`CLAUDE.md`); first twin review led to the `zone_change` redesign |
 | 2026-12-18 | PR #8 (twin-review fixes, `CLAUDE.md`) merged; `CLAUDE.md` wording clarified at the owner's request |
 | 2026-12-18 | PR #9 merged; tasks 28 and 29 (tool allowlist, write policy) built after two twin reviews and merged as PR #10; VinylDNS wrong-zone delete flaw found |
-| 2026-12-18 | Tasks 30 and 31 (CI smoke tests, `cargo deny`, Dependabot) built on `ci/smoke-and-audit`; `chrono` dropped (task 52); task 53 proposed |
+| 2026-12-18 | Tasks 30 and 31 (CI smoke tests, `cargo deny`, Dependabot) merged as PR #12 after a JDK cgroup v2 workaround for the CI quickstart; `chrono` dropped (task 52); task 53 proposed |
 
 ## Tasks
 
@@ -64,8 +64,8 @@ When a task finishes, its stage is set to **Completed** and the date is recorded
 | 27 | v0.3.0: `wait_for_change` tool: poll a record set or batch change until Complete or Failed, instead of the model looping itself | Completed | 2026-12-18 |
 | 28 | v0.3.0: tool allowlist setting (`VINYLDNS_MCP_TOOLS=...`): register only the tools a given agent needs | Completed | 2026-12-18 |
 | 29 | v0.3.0: local policy file: allowed zones, record types, TTL bounds and maximum changes per confirmation, plus read-only zone allowlists, on top of VinylDNS permissions | Completed | 2026-12-18 |
-| 30 | v0.3.0: run the live quickstart smoke tests (records, admin, DNS) in CI on every pull request | Testing (branch ci/smoke-and-audit) | |
-| 31 | v0.3.0: `cargo audit` / `cargo deny` in CI and Dependabot for dependency and GitHub Actions updates | Testing (branch ci/smoke-and-audit) | |
+| 30 | v0.3.0: run the live quickstart smoke tests (records, admin, DNS) in CI on every pull request | Completed | 2026-12-18 |
+| 31 | v0.3.0: `cargo audit` / `cargo deny` in CI and Dependabot for dependency and GitHub Actions updates | Completed | 2026-12-18 |
 | 32 | v0.3.0: forward/reverse consistency check (A/AAAA records without a matching PTR, PTRs that don't resolve back) | Waiting (scheduled for v0.3.0) | |
 | 33 | v0.3.0: lame delegation check (NS records pointing at servers that don't answer authoritatively) | Waiting (scheduled for v0.3.0) | |
 | 34 | Optional: MCP prompts: ready-made workflows the client shows as commands (audit zone, plan a migration, explain a batch change) | Waiting (backlog, unscheduled) | |
@@ -86,5 +86,5 @@ When a task finishes, its stage is set to **Completed** and the date is recorded
 | 49 | Optional: Signed and notarized macOS and Windows binaries (needs paid Apple and Windows signing certificates) | Waiting (backlog, unscheduled) | |
 | 50 | Process: twin review for all work, written into `CLAUDE.md` | Completed | 2026-12-18 |
 | 51 | Verify zone names with `/` (classless reverse zones) and mixed case against a real VinylDNS | Waiting (backlog, unscheduled) | |
-| 52 | Drop the `chrono` dependency (unmaintained, RUSTSEC-2026-0543): the signer formats its own timestamp and `rmcp` is built without default features | Testing (branch ci/smoke-and-audit) | |
+| 52 | Drop the `chrono` dependency (unmaintained, RUSTSEC-2026-0543): the signer formats its own timestamp and `rmcp` is built without default features | Completed | 2026-12-18 |
 | 53 | Proposed: support MCP protocol 2026-07-28 confirmation by answering `confirm_change` with `InputRequiredResult` (multi-round tool results) instead of elicitation, so `elicit` mode works with new clients | Waiting (proposed; owner: revisit when major MCP clients support `InputRequiredResult`, likely v0.4.0) | |
