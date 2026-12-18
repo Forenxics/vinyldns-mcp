@@ -2,12 +2,16 @@
 
 _Updated at the end of every working session._
 
-## Current state: v0.2.0 released; v0.3.0 in progress (tasks 26-29 done; 30, 31 and 52 in testing on `ci/smoke-and-audit`; next: 32, 33, 22)
+## Current state: v0.2.0 released; v0.3.0 in progress (tasks 26-31 and 52 done; next: 32, 33, 22)
 
 **Last session: 2026-12-18 (session 8: CI smoke tests and dependency checks, tasks 30 and 31)**
 
 ### Done this session
 - PR #11 merged (tracking update).
+- PR #12 merged (tasks 30, 31 and 52) after all 7 CI checks passed. The first live smoke
+  run on GitHub failed: the VinylDNS API image's JDK crashes on the runner's cgroup v2
+  (`NullPointerException` in `CgroupV2Subsystem`). `scripts/quickstart_up.sh` now sets
+  `JAVA_TOOL_OPTIONS=-XX:-UseContainerSupport` for the API, and the second run passed.
 - Task 30: `smoke.yml` runs the four live smoke suites (records, DNS cross-check with drift,
   admin, policy) against the VinylDNS 0.20.2 quickstart in Docker on every pull request and
   push to main. `scripts/quickstart_up.sh` starts it from images pinned by digest (about 40 s).
