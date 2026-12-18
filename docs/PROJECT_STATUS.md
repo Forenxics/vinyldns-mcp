@@ -30,8 +30,9 @@ _Updated at the end of every working session._
   negotiated protocol version before eliciting (the rmcp error-text match is only a
   fallback); a warning when the clock is before 1970; an exhaustive date test (150,000 days);
   `persist-credentials: false` in `deps.yml`.
-- Proposed task 53 (owner decision): answer `confirm_change` with `InputRequiredResult` so
-  `elicit` mode works with new-protocol clients.
+- Task 53 proposed: answer `confirm_change` with `InputRequiredResult` so `elicit` mode works
+  with new-protocol clients. Owner decision: keep it proposed; revisit when major MCP clients
+  support it (likely v0.4.0).
 - Tests: 61 unit and 67 end-to-end tests pass; clippy clean; Rust 1.89 builds; `cargo deny`
   clean with no ignores; actionlint clean. Live on VinylDNS 0.20.2 with the new signer: all
   four smoke suites pass.

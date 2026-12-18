@@ -87,4 +87,4 @@ When a task finishes, its stage is set to **Completed** and the date is recorded
 | 50 | Process: twin review for all work, written into `CLAUDE.md` | Completed | 2026-12-18 |
 | 51 | Verify zone names with `/` (classless reverse zones) and mixed case against a real VinylDNS | Waiting (backlog, unscheduled) | |
 | 52 | Drop the `chrono` dependency (unmaintained, RUSTSEC-2026-0543): the signer formats its own timestamp and `rmcp` is built without default features | Testing (branch ci/smoke-and-audit) | |
-| 53 | Proposed: support MCP protocol 2026-07-28 confirmation by answering `confirm_change` with `InputRequiredResult` (multi-round tool results) instead of elicitation, so `elicit` mode works with new clients | Waiting (proposed, needs owner decision) | |
+| 53 | Proposed: support MCP protocol 2026-07-28 confirmation by answering `confirm_change` with `InputRequiredResult` (multi-round tool results) instead of elicitation, so `elicit` mode works with new clients | Waiting (proposed; owner: revisit when major MCP clients support `InputRequiredResult`, likely v0.4.0) | |
