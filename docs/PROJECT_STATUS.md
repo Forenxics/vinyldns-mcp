@@ -2,7 +2,7 @@
 
 _Updated at the end of every working session._
 
-## Current state: v0.2.0 released; v0.3.0 in progress (tasks 26-31 and 52 done; 32 and 33 in testing; next: 22)
+## Current state: v0.2.0 released; v0.3.0 in progress (tasks 26-33 and 52 done; next: 22)
 
 **Last session: 2026-12-22 (session 9: forward/reverse and delegation checks, tasks 32 and 33)**
 
@@ -28,6 +28,7 @@ _Updated at the end of every working session._
   more tests and doc corrections. Three different routes went back to the twin, who agreed.
 - New `scripts/smoke_test_fwdrev.py`, run in `smoke.yml`. Checks: fmt, clippy, tests (144),
   Rust 1.89, `cargo deny`, actionlint and all five live suites pass locally.
+- PR #15 merged after all 7 CI checks passed (macOS included).
 
 ### Earlier (session 8: CI smoke tests and dependency checks, tasks 30 and 31)
 - PR #11 merged (tracking update).
@@ -168,7 +169,7 @@ _Updated at the end of every working session._
    - zone names instead of IDs and `wait_for_change` (tasks 26, 27): done (PRs #7 and #8);
    - tool allowlist and local policy file (28, 29): done (PR #10);
    - live smoke tests and `cargo deny` in CI (30, 31): done (PR #12);
-   - forward/reverse and lame-delegation checks (32, 33): built on branch `dns/fwd-rev-and-lame`, PR next;
+   - forward/reverse and lame-delegation checks (32, 33): done (PR #15);
    - HTTP transport (22), which needs a per-user authentication design.
 
 ### Decisions

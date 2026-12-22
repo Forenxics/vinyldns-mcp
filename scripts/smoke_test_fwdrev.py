@@ -128,9 +128,14 @@ def main():
         assert apex["kind"] == "apex" and apex["authoritative_servers"], d
         assert not [i for i in apex["issues"] if i["issue"] in ("lame", "unreachable", "serial_inconsistent")], d
         print(f"      apex ok, serial {apex.get('serial')}; issues: {[i['issue'] for i in apex['issues']]}")
+        # Without the mapping, the IP-shaped host name either doesn't resolve
+        # (no_address) or resolves to 172.17.42.1, where nothing answers on port
+        # 53 (unreachable); which one depends on the host's resolver.
         d = mcp.tool("check_delegations", {"zone_id": "ok."})
-        assert any(i["issue"] == "no_address" for i in d["delegations"][0]["issues"]), d
-        print("      without the mapping the nameserver is reported as having no address")
+        apex = d["delegations"][0]
+        failed = [i["issue"] for i in apex["issues"] if i.get("host") == QUICKSTART_NS]
+        assert not apex["authoritative_servers"] and set(failed) & {"no_address", "unreachable"}, d
+        print(f"      without the mapping the nameserver is not reached: {failed}")
 
         # A subzone delegated to a server that doesn't serve it is lame.
         created.append((ok_id, create(ok_id, f"fr{tag}-sub", "NS", [{"nsdname": QUICKSTART_NS}])))
