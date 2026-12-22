@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-22
+
+Zone names instead of IDs, `wait_for_change`, a tool allowlist and local write policy,
+forward/reverse and delegation checks, and live smoke tests and `cargo deny` in CI.
+
 ### Added
 - Zone names work wherever a tool takes `zone_id` (`example.com` or `example.com.`). They are
   looked up with `GET /zones/name/{name}`, and plans store the resolved zone ID.
@@ -26,7 +31,6 @@ All notable changes to this project are documented here. The format follows
   tools are covered. Batch changes are matched to the zone VinylDNS would use, including
   classless IPv4 and IPv6 reverse zones. Zone lookup failures refuse the plan. The server's
   instructions summarize the active policy. See `docs/POLICY.md`.
-
 - `check_forward_reverse` tool (read-only, `dns` group). In a forward zone it checks that
   each A and AAAA address has a PTR naming the host; in a reverse zone (including RFC 2317
   classless zones) that each PTR target resolves back to the address. It reads VinylDNS
@@ -67,6 +71,11 @@ All notable changes to this project are documented here. The format follows
 - Removed the `chrono` dependency (unmaintained, RUSTSEC-2026-0543). The request signer
   formats its UTC timestamp itself, and `rmcp` is built without its default features, which
   pulled `chrono` in. `deny.toml` has no ignores (task 52).
+- `plan_update_record_set` and `plan_delete_record_set` refuse a record set that does not
+  belong to the given zone. VinylDNS 0.20.2 deletes a record set by ID and authorizes the
+  delete against the zone in the URL, so a record set in another zone could be deleted.
+  `plan_delete_record_set` also refuses a reply without a record set, instead of planning a
+  delete of nothing.
 
 ### Fixed
 - RFC 2317 classless zone names (`192/30.2.0.192.in-addr.arpa.`) given as `zone_id`, or to
@@ -77,11 +86,6 @@ All notable changes to this project are documented here. The format follows
   protocol versions. In `auto` mode the server now relies on the client's tool-call approval,
   as for clients without elicitation; in `elicit` mode it refuses and explains why. Nothing is
   applied in either refusal case. Answering with `InputRequiredResult` instead is task 53.
-- `plan_update_record_set` and `plan_delete_record_set` refuse a record set that does not
-  belong to the given zone. VinylDNS 0.20.2 deletes a record set by ID and authorizes the
-  delete against the zone in the URL, so a record set in another zone could be deleted.
-  `plan_delete_record_set` also refuses a reply without a record set, instead of planning a
-  delete of nothing.
 
 ### Changed
 - End-to-end test fixtures use UUID zone IDs, since non-UUID values are now treated as names.
@@ -94,6 +98,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added (process)
 - `CLAUDE.md`: working agreement, including the twin review required for all work.
+
+### Added (docs)
+- Design for the streamable HTTP transport (task 22, planned for v0.4.0) in
+  `docs/design/http-transport/`, with the record of its adversarial review.
 
 ## [0.2.0] - 2026-10-08
 
@@ -165,6 +173,7 @@ First release with prebuilt binaries.
 - Unit tests, end-to-end MCP tests with a mocked VinylDNS, and a live smoke-test script.
 - Documentation: README, configuration, tools, security model, development guide.
 
-[Unreleased]: https://github.com/forenxics/vinyldns-mcp/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/forenxics/vinyldns-mcp/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/forenxics/vinyldns-mcp/releases/tag/v0.3.0
 [0.2.0]: https://github.com/forenxics/vinyldns-mcp/releases/tag/v0.2.0
 [0.1.0]: https://github.com/forenxics/vinyldns-mcp/releases/tag/v0.1.0
