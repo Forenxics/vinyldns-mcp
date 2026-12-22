@@ -23,6 +23,8 @@ When a task finishes, its stage is set to **Completed** and the date is recorded
 | 2026-12-18 | PR #9 merged; tasks 28 and 29 (tool allowlist, write policy) built after two twin reviews and merged as PR #10; VinylDNS wrong-zone delete flaw found |
 | 2026-12-18 | Tasks 30 and 31 (CI smoke tests, `cargo deny`, Dependabot) merged as PR #12 after a JDK cgroup v2 workaround for the CI quickstart; `chrono` dropped (task 52); task 53 proposed |
 | 2026-12-22 | Tasks 32 and 33 (`check_forward_reverse`, `check_delegations`) designed with the owner, twin-reviewed (design and implementation), tested live and merged as PR #15 with all 7 CI checks green; classless zone names fixed |
+| 2026-12-22 | Task 22 design (HTTP transport) produced by an adversarial team: two competing designs (per-user keys, OAuth), an independent threat model, an attack round, rebuttals and a final ruling. Per-user keys chosen; OAuth deferred. Approved by the owner, with in-process TLS and caller DNS targets off by default |
+| 2026-12-22 | Owner decision: release tasks 26-33 as **v0.3.0** now; task 22 moves to v0.4.0. v0.3.0 release prepared |
 
 ## Tasks
 
@@ -56,7 +58,13 @@ When a task finishes, its stage is set to **Completed** and the date is recorded
 | 20a | `VINYLDNS_MCP_ENABLE_ADMIN` setting; `list_deleted_zones`, `list_backend_ids` read tools | Completed | 2026-10-08 |
 | 20b | Live admin smoke test (`scripts/smoke_test_admin.py`) | Completed | 2026-10-08 |
 | 21 | Optional: group management tools (create group, add/remove members) | Waiting | |
-| 22 | v0.3.0: streamable HTTP transport for shared/remote deployment (needs per-user auth design) | Waiting (moved from v0.2.0 to v0.3.0 on 2026-10-08) | |
+| 22 | v0.4.0: streamable HTTP transport for shared/remote deployment, each user sending their own VinylDNS keys ([design](design/http-transport/design-final.md)) | Started (design approved 2026-12-22; moved from v0.3.0 to v0.4.0 on 2026-12-22) | |
+| 22a | v0.4.0, PR 1: refactor with stdio unchanged: zeroized signer, per-caller VinylDNS client, plan store owned by `PrincipalId`/`Owner` with per-owner caps | Waiting | |
+| 22b | v0.4.0, PR 1: DNS outbound address policy (type-enforced `Target`, port 53, always-deny set, caller targets off over HTTP, strict mode) | Waiting | |
+| 22c | v0.4.0, PR 2: HTTP configuration and startup rules (`VINYLDNS_MCP_TRANSPORT`, `VINYLDNS_MCP_HTTP_*`) | Waiting | |
+| 22d | v0.4.0, PR 2: HTTP listener with in-process TLS, key gate, session and plan isolation, limits, health routes, hardening | Waiting | |
+| 22e | v0.4.0, PR 2: in-process HTTP e2e tests and a live two-user smoke test in `smoke.yml` | Waiting | |
+| 22f | v0.4.0, PR 2: docs (`docs/HTTP.md`, SECURITY, CONFIGURATION, README, TOOLS, DEVELOPMENT, CHANGELOG) | Waiting | |
 | 23 | v0.2.0: live DNS cross-check tool (compare VinylDNS data with what resolvers return) | Completed | 2026-10-08 |
 | 23a | Prefer IPv4 nameserver addresses (found while testing: IPv6-first failed on IPv4-only hosts) | Completed | 2026-10-08 |
 | 24 | Optional: publish to crates.io and MCP registries | Waiting | |
@@ -67,8 +75,8 @@ When a task finishes, its stage is set to **Completed** and the date is recorded
 | 29 | v0.3.0: local policy file: allowed zones, record types, TTL bounds and maximum changes per confirmation, plus read-only zone allowlists, on top of VinylDNS permissions | Completed | 2026-12-18 |
 | 30 | v0.3.0: run the live quickstart smoke tests (records, admin, DNS) in CI on every pull request | Completed | 2026-12-18 |
 | 31 | v0.3.0: `cargo audit` / `cargo deny` in CI and Dependabot for dependency and GitHub Actions updates | Completed | 2026-12-18 |
-| 32 | v0.3.0: forward/reverse consistency check (A/AAAA records without a matching PTR, PTRs that don't resolve back) | Completed (PR #15, merged 2026-12-22) | Completed |
-| 33 | v0.3.0: lame delegation check (NS records pointing at servers that don't answer authoritatively) | Completed (PR #15, merged 2026-12-22) | Completed |
+| 32 | v0.3.0: forward/reverse consistency check (A/AAAA records without a matching PTR, PTRs that don't resolve back) | Completed (PR #15) | 2026-12-22 |
+| 33 | v0.3.0: lame delegation check (NS records pointing at servers that don't answer authoritatively) | Completed (PR #15) | 2026-12-22 |
 | 34 | Optional: MCP prompts: ready-made workflows the client shows as commands (audit zone, plan a migration, explain a batch change) | Waiting (backlog, unscheduled) | |
 | 35 | Optional: MCP resources: zones and docs exposed as readable resources a client can attach without tool calls | Waiting (backlog, unscheduled) | |
 | 36 | Optional: `plan_revert_change`: undo a record set change by restoring its previous state from VinylDNS's change history | Waiting (backlog, unscheduled) | |
@@ -89,3 +97,7 @@ When a task finishes, its stage is set to **Completed** and the date is recorded
 | 51 | Verify zone names with `/` (classless reverse zones) and mixed case against a real VinylDNS | Waiting (backlog, unscheduled) | |
 | 52 | Drop the `chrono` dependency (unmaintained, RUSTSEC-2026-0543): the signer formats its own timestamp and `rmcp` is built without default features | Completed | 2026-12-18 |
 | 53 | Proposed: support MCP protocol 2026-07-28 confirmation by answering `confirm_change` with `InputRequiredResult` (multi-round tool results) instead of elicitation, so `elicit` mode works with new clients | Waiting (proposed; owner: revisit when major MCP clients support `InputRequiredResult`, likely v0.4.0) | |
+| 54 | stdio hardening: the VinylDNS client follows no redirects, and a plain `http://` API URL to a remote host is refused unless explicitly allowed, instead of only a warning (task 22 review, finding A-4) | Waiting (owner: add as a task, 2026-12-22) | |
+| 55 | stdio: optional DNS outbound address policy (the task 22b policy, opt-in for stdio) | Waiting (owner: add as a task, 2026-12-22) | |
+| 56 | OAuth mode for the HTTP transport (design B: OAuth 2.1 resource server and self-enrolment key vault), built on task 22's seams, with the review's conditions | Waiting (after task 22; release not set) | |
+| 57 | Release v0.3.0 (tasks 26-33, 52) | In progress (prepared 2026-12-22; waiting for the release PR and the release workflow) | |

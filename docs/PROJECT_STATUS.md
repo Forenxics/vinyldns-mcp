@@ -2,11 +2,34 @@
 
 _Updated at the end of every working session._
 
-## Current state: v0.2.0 released; v0.3.0 in progress (tasks 26-33 and 52 done; next: 22)
+## Current state: v0.3.0 prepared for release (tasks 26-33 and 52); task 22 designed for v0.4.0
 
-**Last session: 2026-12-22 (session 9: forward/reverse and delegation checks, tasks 32 and 33)**
+**Last session: 2026-12-22 (session 10: tracking update, task 22 design, v0.3.0 release preparation)**
 
 ### Done this session
+- PR #16 merged (tracking for tasks 32 and 33). Its first CI run caught an environment-dependent
+  assertion in `scripts/smoke_test_fwdrev.py`: an unmapped nameserver named `172.17.42.1.` is
+  `no_address` or `unreachable` depending on the resolver. The test now accepts either.
+- Task 22 designed by an adversarial team, at the owner's request:
+  - round 1: Architect A (each client sends its own VinylDNS keys), Architect B (OAuth 2.1 with
+    a server-side key vault) and an independent red-team threat model;
+  - round 2: the red team attacked both; verdict for A with 8 required changes;
+  - round 3: rebuttals. A accepted all 8 and modified two with evidence (private nameservers
+    stay reachable for discovered NS and glue; key length 8-128 because of `okAccessKey`).
+    B accepted all 12 findings, conceded, and listed 7 seams A must leave for OAuth;
+  - round 4: the red team's final ruling accepted A with 5 more MUSTs, all folded in.
+- Main findings that shaped the design: VinylDNS 0.20.2 has only per-user HMAC key auth (no
+  impersonation), so OAuth would need a vault of every user's keys; today's plan store is not
+  owned by anyone (harmless on stdio, a cross-user confirm on a shared server); the DNS check
+  tools can be aimed at any address (via `nameservers`, `nameserver_addresses`, NS and glue);
+  rmcp's server side has no OAuth support and no session cap.
+- Owner decisions: in-process TLS required for non-loopback binds; caller DNS targets off by
+  default over HTTP; stdio follow-ups as new tasks 54 and 55; OAuth as task 56; release tasks
+  26-33 as v0.3.0 now and move task 22 to v0.4.0.
+- Design committed as `docs/design/http-transport/` (final design plus the full review record).
+- v0.3.0 prepared: version 0.3.0, dated changelog section, README status, tracking (task 57).
+
+### Earlier (session 9: forward/reverse and delegation checks, tasks 32 and 33)
 - PR #14 merged (tracking update) at the owner's request, after GitHub cancelled its macOS job
   for lack of a runner. Task 53 (`InputRequiredResult`) stays proposed, for v0.4.0.
 - Design for tasks 32 and 33 agreed with the owner: VinylDNS first, then live DNS; shared
@@ -165,18 +188,21 @@ _Updated at the end of every working session._
 ### Next steps
 1. Owner: create tag `v0.1.0` on commit `b88d355` (task 16c), so the changelog's 0.1.0 link works.
 2. Try the released binary in Claude Code or Claude Desktop with a real user (task 17).
-3. v0.3.0, in suggested order:
-   - zone names instead of IDs and `wait_for_change` (tasks 26, 27): done (PRs #7 and #8);
-   - tool allowlist and local policy file (28, 29): done (PR #10);
-   - live smoke tests and `cargo deny` in CI (30, 31): done (PR #12);
-   - forward/reverse and lame-delegation checks (32, 33): done (PR #15);
-   - HTTP transport (22), which needs a per-user authentication design.
+3. Release v0.3.0 (task 57): merge the release PR, then run **Actions → Release → Run
+   workflow** on `main` with `v0.3.0` (see `docs/RELEASING.md`).
+4. v0.4.0: HTTP transport (task 22) from the approved design, in two PRs: 22a + 22b
+   (refactor and DNS address policy, stdio unchanged), then 22c-22f (the feature, tests, docs).
+   Each gets the twin review. Then the stdio follow-ups (54, 55); task 53 when clients support it.
 
 ### Decisions
 - Private repository `Forenxics/vinyldns-mcp`.
 - SemVer and Keep a Changelog.
 - v0.2.0 scope: tasks 16, 19, 20, 23. The HTTP transport (22) moved to v0.3.0 on 2026-10-08.
-- v0.3.0 scope (agreed 2026-12-17): tasks 22 and 26-33.
+- v0.3.0 scope (agreed 2026-12-17): tasks 22 and 26-33. On 2026-12-22 the owner released
+  26-33 as v0.3.0 and moved 22 to v0.4.0.
+- Task 22 (2026-12-22): each HTTP client sends its own VinylDNS keys in `X-VinylDNS-*` headers
+  over in-process TLS; no server-held credential; per-user ownership of plans, sessions and
+  limits; DNS address policy over HTTP with caller targets off by default; OAuth later (task 56).
 - Backlog (added 2026-12-17): tasks 34-49 are optional and unscheduled; pick from them when planning v0.4.0 and later.
 - Tasks 28 and 29 (2026-12-18): the policy limits writes only; TOML; tool names plus groups,
   no deny list; read at startup only.
@@ -186,7 +212,7 @@ _Updated at the end of every working session._
   parameters for test hermeticity (the e2e parent lookup really reaches the root servers).
 
 ### Known limitations
-- stdio transport only (one user per process).
+- stdio transport only (one user per process); HTTP transport planned for v0.4.0 (task 22).
 - Plans live in memory and are lost when the server restarts. This is intended:
   a stale plan should not survive a restart.
 - No group management tools yet (task 21).
