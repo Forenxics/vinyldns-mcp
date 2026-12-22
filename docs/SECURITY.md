@@ -70,10 +70,13 @@ seeing exactly what will change and approving it.**
 
 ## DNS cross-check
 
-`check_record_set_dns` and `check_zone_dns` are read-only. They send plain
-DNS queries (no credentials) for the names in a zone to its nameservers, or
-to the servers you name. Those servers therefore see which names were looked
-up.
+`check_record_set_dns`, `check_zone_dns`, `check_forward_reverse` and
+`check_delegations` are read-only. They send plain DNS queries (no
+credentials) for the names in a zone to its nameservers, or to the servers you
+name. Those servers therefore see which names were looked up.
+`check_forward_reverse` also uses the system resolver for names outside
+VinylDNS, and `check_delegations` asks the parent zone's nameservers about the
+zone.
 
 ## Secrets handling
 

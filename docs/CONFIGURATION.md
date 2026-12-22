@@ -16,8 +16,8 @@ message that names the variable.
 | `VINYLDNS_HTTP_TIMEOUT_SECS` | no | `30` | Timeout for each VinylDNS API request. |
 | `VINYLDNS_SIGNING_REGION` | no | `us-east-1` | Region in the request signature's credential scope. VinylDNS does not check it. |
 | `VINYLDNS_SIGNING_SERVICE` | no | `VinylDNS` | Service name in the credential scope. VinylDNS does not check it. |
-| `VINYLDNS_MCP_DNS_NAMESERVERS` | no | – | Comma-separated nameservers for the DNS cross-check (`10.0.0.53`, `ns1.example.com:5300`, …). When unset, each zone's nameservers are discovered from its NS records. Set this when the authoritative servers aren't reachable by their public names, e.g. hidden primaries or split-horizon DNS. |
-| `VINYLDNS_MCP_DNS_TIMEOUT_SECS` | no | `3` | Timeout for each DNS query made by the cross-check. |
+| `VINYLDNS_MCP_DNS_NAMESERVERS` | no | – | Comma-separated nameservers for the DNS cross-check (`10.0.0.53`, `ns1.example.com:5300`, …). When unset, each zone's nameservers are discovered from its NS records. Set this when the authoritative servers aren't reachable by their public names, e.g. hidden primaries or split-horizon DNS. Used by `check_record_set_dns` and `check_zone_dns` only; `check_delegations` takes per-call `nameserver_addresses` instead. |
+| `VINYLDNS_MCP_DNS_TIMEOUT_SECS` | no | `3` | Timeout for each DNS query made by the DNS check tools. |
 | `VINYLDNS_MCP_TOOLS` | no | – | Comma-separated tool names and groups (`all`, `read`, `write`, `admin`, `dns`, `wait`) to register. Narrows the tool set; it cannot enable write or admin tools that the settings above leave off. See [POLICY.md](POLICY.md). |
 | `VINYLDNS_MCP_POLICY_FILE` | no | – | Path to a TOML policy file that limits writes by zone, record type, TTL and batch size. Read once at startup. See [POLICY.md](POLICY.md). |
 | `VINYLDNS_MCP_LOG` | no | `info` | Log filter in [`tracing` `EnvFilter`](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html) syntax, e.g. `debug` or `vinyldns_mcp=debug`. Logs go to **stderr**, because stdout carries the MCP protocol. |

@@ -18,7 +18,7 @@ A comma-separated list of tool names and groups. Case and spaces are ignored.
 | Group | Tools |
 |---|---|
 | `read` | VinylDNS read tools: `check_connection`, `list_*`, `get_*`, `search_record_sets`, `list_deleted_zones`, `list_backend_ids` (not the DNS check or `wait_for_change`) |
-| `dns` | `check_record_set_dns`, `check_zone_dns` |
+| `dns` | `check_record_set_dns`, `check_zone_dns`, `check_forward_reverse`, `check_delegations` |
 | `wait` | `wait_for_change` |
 | `write` | `plan_create_record_set`, `plan_update_record_set`, `plan_delete_record_set`, `plan_batch_change`, `plan_cancel_batch_change`, `confirm_change`, `discard_pending_change`, `list_pending_changes` |
 | `admin` | `plan_approve_batch_change`, `plan_reject_batch_change`, `plan_connect_zone`, `plan_update_zone`, `plan_sync_zone`, `plan_delete_zone`, `plan_add_zone_acl_rule`, `plan_delete_zone_acl_rule` |

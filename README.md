@@ -95,6 +95,8 @@ enabled, *"Point api.example.com at 10.0.0.5 with a 5 minute TTL"*.
 | `list_pending_changes`, `discard_pending_change` | write | Manage plans that have not been applied yet |
 | `wait_for_change` | read | Wait until a record set change, batch change or zone change finishes |
 | `check_record_set_dns`, `check_zone_dns` | read | Compare VinylDNS with what the authoritative DNS servers actually serve: wrong values, TTL differences, records missing from DNS, nameservers that disagree |
+| `check_forward_reverse` | read | Check that A/AAAA and PTR records agree (forward or reverse zone, including RFC 2317 classless zones), from VinylDNS first and live DNS second |
+| `check_delegations` | read | Find lame or unreachable nameservers for a zone and its subzones, SOA serials that differ, NS sets that differ between parent, VinylDNS and the zone, and missing or wrong glue |
 | `list_deleted_zones`, `list_backend_ids` | read | Deleted (abandoned) zones; DNS backends configured on the server |
 | `plan_approve_batch_change`, `plan_reject_batch_change` | admin (plan) | Review batch changes waiting for manual approval (support/super users) |
 | `plan_connect_zone` | admin (plan) | Bring an existing DNS zone under VinylDNS management; TSIG secrets are redacted from previews |

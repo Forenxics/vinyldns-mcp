@@ -28,6 +28,7 @@ scripts/
   smoke_test.py               live test against a real VinylDNS
   smoke_test_admin.py         live test of the zone and batch review tools
   smoke_test_dns.py           live DNS cross-check test, including real drift made with nsupdate
+  smoke_test_fwdrev.py        live forward/reverse and delegation check test
   smoke_test_policy.py        live test of the tool allowlist and the write policy
   changelog_section.py        extracts release notes from CHANGELOG.md (+ its tests)
 .github/workflows/
@@ -119,6 +120,7 @@ scripts/quickstart_up.sh ../vinyldns
 cargo build
 scripts/smoke_test.py target/debug/vinyldns-mcp
 scripts/smoke_test_dns.py --drift-container vinyldns-api-integration target/debug/vinyldns-mcp
+scripts/smoke_test_fwdrev.py target/debug/vinyldns-mcp
 scripts/smoke_test_admin.py target/debug/vinyldns-mcp
 scripts/smoke_test_policy.py target/debug/vinyldns-mcp
 ```
@@ -142,6 +144,15 @@ record and checks that it is in sync with the quickstart's BIND server (port 190
 It then changes the record directly in BIND with `nsupdate`, using the TSIG key read
 from the container's config, and checks that the drift is reported. Finally it
 cleans up.
+
+`scripts/smoke_test_fwdrev.py` connects the quickstart's `2.0.192.in-addr.arpa.`
+reverse zone and its classless child `192/30.2.0.192.in-addr.arpa.`, creates
+matching, missing and mismatched A/PTR pairs, and checks `check_forward_reverse`
+in both directions, including the RFC 2317 CNAME hop. It then runs
+`check_delegations` on `ok.`, mapping the quickstart's nameserver name
+(`172.17.42.1.`, which doesn't resolve) to BIND with `nameserver_addresses`, and
+adds a subzone delegation that BIND doesn't serve, which must be reported lame.
+It deletes the records it created; the reverse zones stay connected.
 
 `cargo test -- --ignored` runs a test that discovers and queries the public
 nameservers of `example.com`. It needs direct Internet DNS access, and fails on

@@ -66,8 +66,8 @@ When a task finishes, its stage is set to **Completed** and the date is recorded
 | 29 | v0.3.0: local policy file: allowed zones, record types, TTL bounds and maximum changes per confirmation, plus read-only zone allowlists, on top of VinylDNS permissions | Completed | 2026-12-18 |
 | 30 | v0.3.0: run the live quickstart smoke tests (records, admin, DNS) in CI on every pull request | Completed | 2026-12-18 |
 | 31 | v0.3.0: `cargo audit` / `cargo deny` in CI and Dependabot for dependency and GitHub Actions updates | Completed | 2026-12-18 |
-| 32 | v0.3.0: forward/reverse consistency check (A/AAAA records without a matching PTR, PTRs that don't resolve back) | Waiting (scheduled for v0.3.0) | |
-| 33 | v0.3.0: lame delegation check (NS records pointing at servers that don't answer authoritatively) | Waiting (scheduled for v0.3.0) | |
+| 32 | v0.3.0: forward/reverse consistency check (A/AAAA records without a matching PTR, PTRs that don't resolve back) | Started (branch dns/fwd-rev-and-lame; design in twin review) | |
+| 33 | v0.3.0: lame delegation check (NS records pointing at servers that don't answer authoritatively) | Started (branch dns/fwd-rev-and-lame; design in twin review) | |
 | 34 | Optional: MCP prompts: ready-made workflows the client shows as commands (audit zone, plan a migration, explain a batch change) | Waiting (backlog, unscheduled) | |
 | 35 | Optional: MCP resources: zones and docs exposed as readable resources a client can attach without tool calls | Waiting (backlog, unscheduled) | |
 | 36 | Optional: `plan_revert_change`: undo a record set change by restoring its previous state from VinylDNS's change history | Waiting (backlog, unscheduled) | |

@@ -563,7 +563,10 @@ fn validate_ttl(ttl: i64) -> Result<(), String> {
 }
 
 mod admin;
+mod delegation;
 mod dns_check;
+mod fwdrev;
+mod lookup;
 mod wait;
 
 /// Fully qualified name of a record within a zone, for previews.
@@ -742,6 +745,10 @@ impl VinylDnsServer {
     async fn get_zone(&self, Parameters(p): Parameters<GetZoneParams>) -> ToolResult {
         let path = match (p.zone_id, p.zone_name) {
             (Some(id), _) if looks_like_uuid(id.trim()) => format!("zones/{}", segment(id.trim())),
+            // Classless names can't go through zones/name/{name}: resolve the ID first.
+            (Some(name), _) | (None, Some(name)) if name.contains('/') => {
+                format!("zones/{}", segment(&zone!(self, &name)))
+            }
             (Some(name), _) => format!(
                 "zones/name/{}",
                 segment(&format!("{}.", name.trim().trim_end_matches('.')))
@@ -1401,7 +1408,8 @@ impl VinylDnsServer {
 
 impl VinylDnsServer {
     /// Accepts a zone ID or a zone name (with or without the trailing dot) and
-    /// returns the zone ID. Names are looked up with `GET /zones/name/{name}`.
+    /// returns the zone ID. Names are looked up with `GET /zones/name/{name}`,
+    /// classless reverse zone names through the zone list.
     async fn resolve_zone(&self, zone: &str) -> Result<String, ToolResult> {
         let zone = zone.trim();
         if zone.is_empty() {
@@ -1413,6 +1421,17 @@ impl VinylDnsServer {
             return Ok(zone.to_string());
         }
         let name = format!("{}.", zone.trim_end_matches('.'));
+        if name.contains('/') {
+            // RFC 2317 classless names hold a "/", which zones/name/{name} can't
+            // carry (an encoded slash breaks the request signature).
+            return match self.managed_zone(&name, &lookup::LookupCache::default()).await {
+                Ok(Some(z)) => Ok(z.id),
+                Ok(None) => Err(tool_error(format!(
+                    "no zone named {name} exists in VinylDNS; check the name with list_zones"
+                ))),
+                Err(e) => Err(tool_error(e)),
+            };
+        }
         match self.client.get(&format!("zones/name/{}", segment(&name)), &[]).await {
             Ok(v) => v
                 .pointer("/zone/id")
