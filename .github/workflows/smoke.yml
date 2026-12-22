@@ -48,6 +48,8 @@ jobs:
         run: python3 scripts/smoke_test.py target/debug/vinyldns-mcp
       - name: DNS cross-check, including drift made with nsupdate
         run: python3 scripts/smoke_test_dns.py --drift-container vinyldns-api-integration target/debug/vinyldns-mcp
+      - name: Forward/reverse and delegation checks
+        run: python3 scripts/smoke_test_fwdrev.py target/debug/vinyldns-mcp
       - name: Zone management and batch review
         run: python3 scripts/smoke_test_admin.py target/debug/vinyldns-mcp
       - name: Tool allowlist and write policy

@@ -2,11 +2,34 @@
 
 _Updated at the end of every working session._
 
-## Current state: v0.2.0 released; v0.3.0 in progress (tasks 26-31 and 52 done; next: 32, 33, 22)
+## Current state: v0.2.0 released; v0.3.0 in progress (tasks 26-31 and 52 done; 32 and 33 in testing; next: 22)
 
-**Last session: 2026-12-18 (session 8: CI smoke tests and dependency checks, tasks 30 and 31)**
+**Last session: 2026-12-22 (session 9: forward/reverse and delegation checks, tasks 32 and 33)**
 
 ### Done this session
+- PR #14 merged (tracking update) at the owner's request, after GitHub cancelled its macOS job
+  for lack of a runner. Task 53 (`InputRequiredResult`) stays proposed, for v0.4.0.
+- Design for tasks 32 and 33 agreed with the owner: VinylDNS first, then live DNS; shared
+  addresses are a note; the zone's own NS and its subzones; plus SOA serial consistency and
+  parent/child NS mismatch. The twin reviewed the design (8 changes and 9 nits, all accepted).
+- Task 32: `check_forward_reverse` (forward and reverse zones, RFC 2317 classless zones and
+  CNAMEs, wildcards at the closest encloser, live fallback with a reason, 60 s budget).
+- Task 33: `check_delegations` (lame, unreachable and address-less nameservers, SOA serials
+  with RFC 1982, NS sets from parent / VinylDNS / VinylDNS parent / child, missing and stale
+  glue, `nameserver_addresses`, IPv6 fold, 60 s budget for the whole call).
+- Fixed: classless zone names as `zone_id` (or `get_zone`'s `zone_name`) failed with HTTP 401
+  through `/zones/name/{name}`; found by the new live test. An e2e test had pinned the broken
+  path and was replaced.
+- Twin review of the implementation: 16 findings. Fixed: `/` names in the resolver walk,
+  local socket errors reported as lame, names delegated out of a VinylDNS zone, in-flight
+  cache de-duplication, one `ip6.arpa` zone listing, a cached per-name zone-cut walk with a
+  per-call resolver bounded by `VINYLDNS_MCP_DNS_TIMEOUT_SECS`, time budgets, stale-glue-only
+  checks, probing child-only hosts, wildcard rules, `*` names skipped, PerName apex lookup,
+  more tests and doc corrections. Three different routes went back to the twin, who agreed.
+- New `scripts/smoke_test_fwdrev.py`, run in `smoke.yml`. Checks: fmt, clippy, tests (144),
+  Rust 1.89, `cargo deny`, actionlint and all five live suites pass locally.
+
+### Earlier (session 8: CI smoke tests and dependency checks, tasks 30 and 31)
 - PR #11 merged (tracking update).
 - PR #12 merged (tasks 30, 31 and 52) after all 7 CI checks passed. The first live smoke
   run on GitHub failed: the VinylDNS API image's JDK crashes on the runner's cgroup v2
@@ -144,8 +167,8 @@ _Updated at the end of every working session._
 3. v0.3.0, in suggested order:
    - zone names instead of IDs and `wait_for_change` (tasks 26, 27): done (PRs #7 and #8);
    - tool allowlist and local policy file (28, 29): done (PR #10);
-   - live smoke tests and `cargo audit` in CI (30, 31): protect everything else;
-   - forward/reverse and lame-delegation checks (32, 33);
+   - live smoke tests and `cargo deny` in CI (30, 31): done (PR #12);
+   - forward/reverse and lame-delegation checks (32, 33): built on branch `dns/fwd-rev-and-lame`, PR next;
    - HTTP transport (22), which needs a per-user authentication design.
 
 ### Decisions
@@ -157,6 +180,9 @@ _Updated at the end of every working session._
 - Tasks 28 and 29 (2026-12-18): the policy limits writes only; TOML; tool names plus groups,
   no deny list; read at startup only.
 - DNS cross-check queries authoritative servers directly (not the system resolver), so caches cannot hide drift.
+- Tasks 32 and 33 (2026-12-22): VinylDNS is read first and live DNS is the fallback; shared
+  addresses are a note; `check_delegations` covers the zone and its subzones; no extra
+  parameters for test hermeticity (the e2e parent lookup really reaches the root servers).
 
 ### Known limitations
 - stdio transport only (one user per process).
@@ -165,3 +191,6 @@ _Updated at the end of every working session._
 - No group management tools yet (task 21).
 - Zone connections (TSIG keys) can be set when connecting a zone, but not changed by `plan_update_zone`.
 - The DNS cross-check only goes from VinylDNS to DNS; records that exist only in DNS are found by `plan_sync_zone`.
+- `check_forward_reverse`: the live fallback walks up label by label, so the first IPv6 address
+  in a network costs about 20 resolver queries; wildcard checks are one level only in zones of
+  more than about 2000 record sets.

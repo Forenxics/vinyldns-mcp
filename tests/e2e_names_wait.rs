@@ -471,11 +471,21 @@ async fn a_change_that_is_never_found_says_the_ids_may_be_wrong() {
 }
 
 #[tokio::test]
-async fn zone_names_are_sent_unchanged_and_encoded() {
-    // Classless reverse zones contain "/"; names are passed through without lowercasing.
+async fn classless_zone_names_are_looked_up_through_the_zone_list() {
+    // A "/" can't go through GET /zones/name/{name} (VinylDNS rejects the
+    // encoded slash), so classless names are matched exactly in the zone list.
     let api = MockServer::start().await;
     Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(404))
+        .and(path("/zones"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "zones": [
+            { "id": "aaaaaaaa-2222-3333-4444-555555555555", "name": "10/25.2.0.192.in-addr.arpa." },
+            { "id": "bbbbbbbb-2222-3333-4444-555555555555", "name": "0/25.2.0.192.in-addr.arpa." },
+        ] })))
+        .mount(&api)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/zones/bbbbbbbb-2222-3333-4444-555555555555/recordsets"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "recordSets": [] })))
         .mount(&api)
         .await;
     let client = connect(
@@ -483,14 +493,40 @@ async fn zone_names_are_sent_unchanged_and_encoded() {
         TestClient { elicit_answer: None },
     )
     .await;
-    call(
+    let result = call(
         &client,
         "list_record_sets",
         json!({ "zone_id": "0/25.2.0.192.In-Addr.Arpa" }),
     )
     .await;
+    assert_ne!(result.is_error, Some(true), "{}", text(&result));
     let requests = api.received_requests().await.unwrap();
-    assert_eq!(requests[0].url.path(), "/zones/name/0%2F25.2.0.192.In-Addr.Arpa.");
+    assert_eq!(requests[0].url.path(), "/zones");
+    assert!(
+        requests[0]
+            .url
+            .query_pairs()
+            .any(|(k, v)| k == "nameFilter" && v == "0/25.2.0.192.in-addr.arpa."),
+        "{:?}",
+        requests[0].url
+    );
+    assert_eq!(
+        requests[1].url.path(),
+        "/zones/bbbbbbbb-2222-3333-4444-555555555555/recordsets"
+    );
+
+    let missing = call(
+        &client,
+        "get_zone",
+        json!({ "zone_name": "64/26.2.0.192.in-addr.arpa" }),
+    )
+    .await;
+    assert_eq!(missing.is_error, Some(true));
+    assert!(
+        text(&missing).contains("no zone named 64/26.2.0.192.in-addr.arpa."),
+        "{}",
+        text(&missing)
+    );
 }
 
 /// A client that counts the progress notifications it receives.

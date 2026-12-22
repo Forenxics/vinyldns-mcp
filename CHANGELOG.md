@@ -27,6 +27,23 @@ All notable changes to this project are documented here. The format follows
   classless IPv4 and IPv6 reverse zones. Zone lookup failures refuse the plan. The server's
   instructions summarize the active policy. See `docs/POLICY.md`.
 
+- `check_forward_reverse` tool (read-only, `dns` group). In a forward zone it checks that
+  each A and AAAA address has a PTR naming the host; in a reverse zone (including RFC 2317
+  classless zones) that each PTR target resolves back to the address. It reads VinylDNS
+  first, using the reverse zone VinylDNS would pick, and falls back to live DNS for names
+  outside VinylDNS, in zones the user can't read, or delegated by NS records to other
+  servers, saying why. It follows RFC 2317 CNAMEs. A call is limited to 60 seconds.
+  Statuses: `ok`, `missing_ptr`, `ptr_mismatch`, `ptr_dangling`, `error`, and the notes
+  `ptr_names_other_host` (shared address), `target_is_cname` and `ok_via_wildcard`
+  (task 32).
+- `check_delegations` tool (read-only, `dns` group). For a zone and the subzones it
+  delegates, it sends each nameserver address a non-recursive SOA query and reports lame,
+  unreachable and address-less nameservers, SOA serials that differ (RFC 1982), NS sets that
+  differ between the parent zone, VinylDNS and the zone's own servers, and missing or wrong
+  glue. `nameserver_addresses` maps private nameserver names to addresses. A call, including
+  the parent lookup, is limited to 60 seconds (task 33).
+- `scripts/smoke_test_fwdrev.py`: live test for both tools on the quickstart's forward,
+  reverse and classless reverse zones.
 - CI: the live smoke tests (records, DNS cross-check, admin, policy) run against the VinylDNS
   0.20.2 quickstart in Docker on every pull request (`smoke.yml`, `scripts/quickstart_up.sh`,
   images pinned by digest). The script works around a JDK crash in the API image on
@@ -52,6 +69,9 @@ All notable changes to this project are documented here. The format follows
   pulled `chrono` in. `deny.toml` has no ignores (task 52).
 
 ### Fixed
+- RFC 2317 classless zone names (`192/30.2.0.192.in-addr.arpa.`) given as `zone_id`, or to
+  `get_zone` as `zone_name`, failed with HTTP 401: the `/` can't be sent through
+  `GET /zones/name/{name}`. These names are now looked up through the zone list.
 - `confirm_change` with clients on MCP protocol 2026-07-28 or later. From `rmcp` 3.16 a server
   can no longer send the client requests (such as the elicitation confirmation) on these
   protocol versions. In `auto` mode the server now relies on the client's tool-call approval,

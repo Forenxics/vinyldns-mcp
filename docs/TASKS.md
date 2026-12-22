@@ -22,6 +22,7 @@ When a task finishes, its stage is set to **Completed** and the date is recorded
 | 2026-12-18 | PR #8 (twin-review fixes, `CLAUDE.md`) merged; `CLAUDE.md` wording clarified at the owner's request |
 | 2026-12-18 | PR #9 merged; tasks 28 and 29 (tool allowlist, write policy) built after two twin reviews and merged as PR #10; VinylDNS wrong-zone delete flaw found |
 | 2026-12-18 | Tasks 30 and 31 (CI smoke tests, `cargo deny`, Dependabot) merged as PR #12 after a JDK cgroup v2 workaround for the CI quickstart; `chrono` dropped (task 52); task 53 proposed |
+| 2026-12-22 | Tasks 32 and 33 (`check_forward_reverse`, `check_delegations`) designed with the owner, twin-reviewed (design and implementation) and tested live on the quickstart; classless zone names fixed |
 
 ## Tasks
 
@@ -66,8 +67,8 @@ When a task finishes, its stage is set to **Completed** and the date is recorded
 | 29 | v0.3.0: local policy file: allowed zones, record types, TTL bounds and maximum changes per confirmation, plus read-only zone allowlists, on top of VinylDNS permissions | Completed | 2026-12-18 |
 | 30 | v0.3.0: run the live quickstart smoke tests (records, admin, DNS) in CI on every pull request | Completed | 2026-12-18 |
 | 31 | v0.3.0: `cargo audit` / `cargo deny` in CI and Dependabot for dependency and GitHub Actions updates | Completed | 2026-12-18 |
-| 32 | v0.3.0: forward/reverse consistency check (A/AAAA records without a matching PTR, PTRs that don't resolve back) | Waiting (scheduled for v0.3.0) | |
-| 33 | v0.3.0: lame delegation check (NS records pointing at servers that don't answer authoritatively) | Waiting (scheduled for v0.3.0) | |
+| 32 | v0.3.0: forward/reverse consistency check (A/AAAA records without a matching PTR, PTRs that don't resolve back) | Testing (branch dns/fwd-rev-and-lame pushed; all checks and live suites pass after two twin reviews; waiting for PR and CI) | |
+| 33 | v0.3.0: lame delegation check (NS records pointing at servers that don't answer authoritatively) | Testing (branch dns/fwd-rev-and-lame pushed; all checks and live suites pass after two twin reviews; waiting for PR and CI) | |
 | 34 | Optional: MCP prompts: ready-made workflows the client shows as commands (audit zone, plan a migration, explain a batch change) | Waiting (backlog, unscheduled) | |
 | 35 | Optional: MCP resources: zones and docs exposed as readable resources a client can attach without tool calls | Waiting (backlog, unscheduled) | |
 | 36 | Optional: `plan_revert_change`: undo a record set change by restoring its previous state from VinylDNS's change history | Waiting (backlog, unscheduled) | |
