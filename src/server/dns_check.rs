@@ -94,6 +94,8 @@ const DEFAULT_DELEGATIONS: usize = 20;
 const MAX_DELEGATIONS: usize = 200;
 /// Overall time budget for `check_delegations`.
 const DELEGATION_BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
+/// Delegations probed at the same time (each probes up to `CONCURRENCY` addresses).
+const DELEGATION_CONCURRENCY: usize = 4;
 
 /// Parses `ip` or `ip:port` / `[v6]:port` (port 53 by default).
 fn parse_address(spec: &str) -> Result<SocketAddr, String> {
@@ -356,11 +358,21 @@ impl VinylDnsServer {
         let mut out = self
             .forward_reverse_report(&zone_name, reverse, &record_sets, p.include_ok.unwrap_or(false))
             .await;
-        out["truncated"] = json!(truncated);
+        let mut notes = Vec::new();
         if truncated {
-            out["note"] = json!(format!(
+            notes.push(format!(
                 "Only the first {limit} record sets were checked; narrow with name_filter or raise max_record_sets (max {MAX_ZONE_LIMIT})."
             ));
+        }
+        if out.get("unchecked").is_some() {
+            notes.push(format!(
+                "The {}s time budget ran out (usually slow or unreachable nameservers in live DNS); the addresses in `unchecked` were not checked.",
+                super::fwdrev::FWDREV_BUDGET.as_secs()
+            ));
+        }
+        out["truncated"] = json!(!notes.is_empty());
+        if !notes.is_empty() {
+            out["note"] = json!(notes.join(" "));
         }
         ok_json(out)
     }
@@ -392,24 +404,46 @@ impl VinylDnsServer {
             overrides.insert(dns::canonical_name(&host), addrs);
         }
         let zone_name = dns::canonical_name(&api!(self.zone_name(&p.zone_id).await));
-        let deadline = std::time::Instant::now() + DELEGATION_BUDGET;
-        let ctx = DelegationCtx::new(overrides);
-        let (delegations, mut truncated) = api!(
-            self.delegations(&p.zone_id, &zone_name, p.include_subzones.unwrap_or(true), max, &ctx)
-                .await
-        );
+        // The budget covers the whole call: collecting the delegations (which
+        // asks the parent zone in live DNS) and probing them.
+        let deadline = tokio::time::Instant::now() + DELEGATION_BUDGET;
+        let ctx = DelegationCtx::new(overrides, self.dns_timeout);
+        let collected = tokio::time::timeout_at(
+            deadline,
+            self.delegations(&p.zone_id, &zone_name, p.include_subzones.unwrap_or(true), max, &ctx),
+        )
+        .await;
+        let Ok(collected) = collected else {
+            return tool_error(format!(
+                "the {}s time budget ran out while asking the parent zone of {zone_name} and VinylDNS for the delegations; \
+                 the parent's nameservers may be unreachable from here",
+                DELEGATION_BUDGET.as_secs()
+            ));
+        };
+        let (delegations, mut truncated) = api!(collected);
+        // A few delegations at a time, each within what is left of the budget.
+        let futures: Vec<_> = delegations
+            .into_iter()
+            .map(|d| {
+                let name = d.name.clone();
+                let ctx = &ctx;
+                async move {
+                    tokio::time::timeout_at(deadline, self.check_delegation(d, ctx))
+                        .await
+                        .map_err(|_| name)
+                }
+            })
+            .collect();
+        let outcomes: Vec<Result<Value, String>> = futures_util::stream::iter(futures)
+            .buffered(DELEGATION_CONCURRENCY)
+            .collect()
+            .await;
         let mut results = Vec::new();
         let mut unchecked = Vec::new();
-        for d in delegations {
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            if remaining.is_zero() {
-                unchecked.push(d.name);
-                continue;
-            }
-            let name = d.name.clone();
-            match tokio::time::timeout(remaining, self.check_delegation(d, &ctx)).await {
+        for outcome in outcomes {
+            match outcome {
                 Ok(v) => results.push(v),
-                Err(_) => unchecked.push(name),
+                Err(name) => unchecked.push(name),
             }
         }
         // Without any IPv6 answer at all, IPv6 failures say more about this

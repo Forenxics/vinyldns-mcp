@@ -109,9 +109,9 @@ pub(super) struct DelegationCtx {
 }
 
 impl DelegationCtx {
-    pub fn new(overrides: HashMap<String, Vec<SocketAddr>>) -> Self {
+    pub fn new(overrides: HashMap<String, Vec<SocketAddr>>, dns_timeout: std::time::Duration) -> Self {
         Self {
-            lookups: LookupCache::default(),
+            lookups: LookupCache::new(dns_timeout),
             probes: Mutex::default(),
             overrides,
             v6_answered: AtomicBool::new(false),
@@ -121,6 +121,15 @@ impl DelegationCtx {
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// What probing a delegation's nameservers found.
+#[derive(Default)]
+struct Probed {
+    resolved: HashMap<String, Vec<IpAddr>>,
+    servers: BTreeMap<String, Vec<String>>,
+    serials: BTreeMap<String, u32>,
+    first_ok: Option<SocketAddr>,
 }
 
 /// One delegation to check.
@@ -393,11 +402,17 @@ impl VinylDnsServer {
     }
 
     /// Probes every nameserver address of one delegation and reports issues.
-    pub(super) async fn check_delegation(&self, mut d: Delegation, ctx: &DelegationCtx) -> Value {
-        let hosts: BTreeSet<String> = d.sources.values().flatten().cloned().collect();
+    /// Resolves `hosts` and probes each of their addresses, recording issues in
+    /// `d` and authoritative answers in `probed`.
+    async fn probe_hosts(
+        &self,
+        hosts: &BTreeSet<String>,
+        d: &mut Delegation,
+        probed: &mut Probed,
+        ctx: &DelegationCtx,
+    ) {
         let mut targets: Vec<(String, SocketAddr)> = Vec::new();
-        let mut resolved: HashMap<String, Vec<IpAddr>> = HashMap::new();
-        for host in &hosts {
+        for host in hosts {
             match self.ns_addresses(host, d.glue.get(host), ctx).await {
                 Ok(addrs) if addrs.is_empty() => d.issues.push(json!({
                     "issue": "no_address",
@@ -405,7 +420,9 @@ impl VinylDnsServer {
                     "detail": format!("{host} has no A or AAAA record"),
                 })),
                 Ok(addrs) => {
-                    resolved.insert(host.clone(), addrs.iter().map(SocketAddr::ip).collect());
+                    probed
+                        .resolved
+                        .insert(host.clone(), addrs.iter().map(SocketAddr::ip).collect());
                     targets.extend(addrs.into_iter().map(|a| (host.clone(), a)));
                 }
                 Err(e) => d
@@ -413,44 +430,15 @@ impl VinylDnsServer {
                     .push(json!({ "issue": "no_address", "host": host, "detail": e })),
             }
         }
-        // Glue that differs from what the host name resolves to.
-        let mut glue_hosts: Vec<&String> = d.glue.keys().collect();
-        glue_hosts.sort();
-        let mut glue_issues = Vec::new();
-        for host in glue_hosts {
-            let glue = &d.glue[host];
-            if let Some(real) = resolved.get(host)
-                && hosts.contains(host)
-                && !ctx.overrides.contains_key(host)
-            {
-                let g: BTreeSet<&IpAddr> = glue.iter().collect();
-                let r: BTreeSet<&IpAddr> = real.iter().collect();
-                if g != r {
-                    glue_issues.push(json!({
-                        "issue": "glue_mismatch",
-                        "host": host,
-                        "glue": glue,
-                        "addresses": real,
-                        "detail": format!("the glue for {host} differs from its A/AAAA records"),
-                    }));
-                }
-            }
-        }
-        d.issues.extend(glue_issues);
-
         let name = d.name.clone();
         let futures: Vec<_> = targets.iter().map(|(_, addr)| self.probe(*addr, &name, ctx)).collect();
         let probes: Vec<Probe> = stream::iter(futures).buffered(CONCURRENCY).collect().await;
-
-        let mut servers: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let mut serials: BTreeMap<String, u32> = BTreeMap::new();
-        let mut first_ok: Option<SocketAddr> = None;
         for ((host, addr), probe) in targets.iter().zip(probes) {
             match probe {
                 Probe::Ok { serial } => {
-                    first_ok.get_or_insert(*addr);
-                    serials.insert(format!("{host} ({addr})"), serial);
-                    servers.entry(host.clone()).or_default().push(addr.to_string());
+                    probed.first_ok.get_or_insert(*addr);
+                    probed.serials.insert(format!("{host} ({addr})"), serial);
+                    probed.servers.entry(host.clone()).or_default().push(addr.to_string());
                 }
                 Probe::Lame(why) => d.issues.push(json!({
                     "issue": "lame",
@@ -467,17 +455,59 @@ impl VinylDnsServer {
                 })),
             }
         }
+    }
 
-        // The zone's own NS set, from the first authoritative server.
-        if let Some(addr) = first_ok
+    /// Probes every nameserver address of one delegation and reports issues.
+    pub(super) async fn check_delegation(&self, mut d: Delegation, ctx: &DelegationCtx) -> Value {
+        let hosts: BTreeSet<String> = d.sources.values().flatten().cloned().collect();
+        let mut probed = Probed::default();
+        self.probe_hosts(&hosts, &mut d, &mut probed, ctx).await;
+
+        // The zone's own NS set, from the first authoritative server. Hosts
+        // that only the zone itself lists are probed too.
+        let name = d.name.clone();
+        if let Some(addr) = probed.first_ok
             && let Ok(raw) = dns::query_message(addr, &name, RecordType::NS, self.dns_timeout, true).await
             && raw.authoritative
         {
             let ns = ns_in(&raw.answers, &name);
             if !ns.is_empty() {
+                let new: BTreeSet<String> = ns.difference(&hosts).cloned().collect();
                 d.sources.insert("child", ns);
+                if !new.is_empty() {
+                    self.probe_hosts(&new, &mut d, &mut probed, ctx).await;
+                }
             }
         }
+
+        // Stale glue: addresses that the parent hands out for a nameserver
+        // inside the delegated zone, but the nameserver no longer has. Glue for
+        // only one address family is normal (registries, truncated referrals).
+        let suffix = format!(".{name}");
+        let mut glue_hosts: Vec<&String> = d.glue.keys().collect();
+        glue_hosts.sort();
+        let mut glue_issues = Vec::new();
+        for host in glue_hosts {
+            let in_zone = *host == name || host.ends_with(&suffix);
+            if let Some(real) = probed.resolved.get(host)
+                && in_zone
+                && !ctx.overrides.contains_key(host)
+            {
+                let stale: Vec<&IpAddr> = d.glue[host].iter().filter(|ip| !real.contains(ip)).collect();
+                if !stale.is_empty() {
+                    glue_issues.push(json!({
+                        "issue": "glue_mismatch",
+                        "host": host,
+                        "stale_glue": stale,
+                        "addresses": real,
+                        "detail": format!("the glue for {host} holds addresses it no longer has"),
+                    }));
+                }
+            }
+        }
+        d.issues.extend(glue_issues);
+        let Probed { servers, serials, .. } = probed;
+
         // NS sets that disagree between sources.
         let distinct: BTreeSet<&BTreeSet<String>> = d.sources.values().collect();
         if distinct.len() > 1 {

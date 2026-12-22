@@ -2,9 +2,13 @@
 //! zone holds a name, the record sets with a given name, and the live
 //! nameservers of a name's zone. Everything is cached for one tool call.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use tokio::sync::OnceCell;
 
 use serde_json::Value;
 
@@ -16,6 +20,9 @@ use crate::policy::{forward_candidates, v6_candidates};
 /// Record sets fetched per zone for an in-memory index before falling back
 /// to one request per name.
 const MAX_INDEX_PAGES: usize = 20;
+/// Pages (of 100) of `ip6.arpa` zones listed once per call; with more, IPv6
+/// reverse zones are looked up one candidate name at a time.
+const MAX_IP6_ZONE_PAGES: usize = 10;
 
 /// A VinylDNS zone that holds a name.
 #[derive(Debug, Clone)]
@@ -50,18 +57,87 @@ pub(super) struct LiveZone {
     pub servers: Vec<(String, SocketAddr)>,
 }
 
-/// Per-call caches. Plain mutexes: they are never held across an await.
-#[derive(Default)]
+/// A cache entry that is computed once even when several tasks ask for it at
+/// the same time: the first one computes it, the others wait for its result.
+type Slot<T> = Arc<OnceCell<T>>;
+type Slots<K, T> = Mutex<HashMap<K, Slot<T>>>;
+
+/// Per-call caches. The std mutexes only guard the maps and are never held
+/// across an await; waiting happens on the per-key `OnceCell`.
 pub(super) struct LookupCache {
-    zones: Mutex<HashMap<String, Option<ManagedZone>>>,
-    children: Mutex<HashMap<String, Vec<ManagedZone>>>,
-    indexes: Mutex<HashMap<(String, String), ZoneIndex>>,
-    live: Mutex<HashMap<String, Result<LiveZone, String>>>,
-    addresses: Mutex<HashMap<String, Result<Vec<IpAddr>, String>>>,
+    zones: Slots<String, Result<Option<ManagedZone>, String>>,
+    children: Slots<String, Result<Vec<ManagedZone>, String>>,
+    ip6_zones: OnceCell<Result<Option<Vec<ManagedZone>>, String>>,
+    indexes: Slots<(String, String), Result<ZoneIndex, LookupError>>,
+    /// Per name: its NS hosts if it is a zone cut, else `None`.
+    cuts: Slots<String, Result<Option<Vec<String>>, String>>,
+    live: Slots<String, Result<LiveZone, String>>,
+    addresses: Slots<String, Result<Vec<IpAddr>, String>>,
+    resolver: OnceLock<Result<Arc<dns::SystemResolver>, String>>,
+    dns_timeout: Duration,
+}
+
+impl LookupCache {
+    /// `dns_timeout` also bounds each system-resolver query of this call.
+    pub fn new(dns_timeout: Duration) -> Self {
+        Self {
+            zones: Mutex::default(),
+            children: Mutex::default(),
+            ip6_zones: OnceCell::new(),
+            indexes: Mutex::default(),
+            cuts: Mutex::default(),
+            live: Mutex::default(),
+            addresses: Mutex::default(),
+            resolver: OnceLock::new(),
+            dns_timeout,
+        }
+    }
+
+    /// One system resolver per call, so its own cache is shared by all lookups.
+    fn resolver(&self) -> Result<Arc<dns::SystemResolver>, String> {
+        self.resolver
+            .get_or_init(|| dns::system_resolver_with_timeout(self.dns_timeout).map(Arc::new))
+            .clone()
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn slot<K: Eq + Hash + Clone, T>(map: &Slots<K, T>, key: &K) -> Slot<T> {
+    lock(map).entry(key.clone()).or_default().clone()
+}
+
+/// Every name that exists in a zone index: the record names and all their
+/// ancestors inside the zone (empty non-terminals exist too, RFC 4592).
+fn existing_names(index: &HashMap<String, Vec<Value>>) -> HashSet<String> {
+    let mut out = HashSet::from(["@".to_string()]);
+    for name in index.keys() {
+        let mut rest = name.as_str();
+        out.insert(rest.to_string());
+        while let Some((_, parent)) = rest.split_once('.') {
+            out.insert(parent.to_string());
+            rest = parent;
+        }
+    }
+    out
+}
+
+/// The wildcard name that would answer for `rel` (RFC 4592): `*.` plus the
+/// closest encloser, the longest ancestor that exists. `None` when `rel` exists.
+pub(super) fn wildcard_for(rel: &str, existing: &HashSet<String>) -> Option<String> {
+    if existing.contains(rel) || rel == "@" {
+        return None;
+    }
+    let mut rest = rel;
+    while let Some((_, parent)) = rest.split_once('.') {
+        if existing.contains(parent) {
+            return Some(format!("*.{parent}"));
+        }
+        rest = parent;
+    }
+    Some("*".into())
 }
 
 fn zone_from(v: &Value) -> Option<ManagedZone> {
@@ -123,9 +199,14 @@ impl VinylDnsServer {
     /// The VinylDNS zone with exactly this name, if any (across all users).
     pub(super) async fn managed_zone(&self, name: &str, cache: &LookupCache) -> Result<Option<ManagedZone>, String> {
         let name = dns::canonical_name(name);
-        if let Some(found) = lock(&cache.zones).get(&name) {
-            return Ok(found.clone());
-        }
+        slot(&cache.zones, &name)
+            .get_or_init(|| self.managed_zone_uncached(&name))
+            .await
+            .clone()
+    }
+
+    async fn managed_zone_uncached(&self, name: &str) -> Result<Option<ManagedZone>, String> {
+        let name = name.to_string();
         let found = if name.contains('/') {
             // Classless names go through the zone list, not /zones/name/.
             let page = self
@@ -153,15 +234,18 @@ impl VinylDnsServer {
                 Err(e) => return Err(format!("could not look up zone {name}: {e}")),
             }
         };
-        lock(&cache.zones).insert(name, found.clone());
         Ok(found)
     }
 
     /// Classless reverse zones below an IPv4 /24 zone name.
     async fn classless_zones(&self, base: &str, cache: &LookupCache) -> Result<Vec<ManagedZone>, String> {
-        if let Some(found) = lock(&cache.children).get(base) {
-            return Ok(found.clone());
-        }
+        slot(&cache.children, &base.to_string())
+            .get_or_init(|| self.classless_zones_uncached(base))
+            .await
+            .clone()
+    }
+
+    async fn classless_zones_uncached(&self, base: &str) -> Result<Vec<ManagedZone>, String> {
         let suffix = format!(".{base}");
         let page = self
             .client
@@ -183,8 +267,48 @@ impl VinylDnsServer {
             .filter_map(zone_from)
             .filter(|z| z.name.ends_with(&suffix) && z.name.contains('/'))
             .collect();
-        lock(&cache.children).insert(base.to_string(), found.clone());
         Ok(found)
+    }
+
+    /// All `ip6.arpa` zones (any user's), listed once per call; `None` when
+    /// there are too many to list.
+    async fn ip6_zones(&self, cache: &LookupCache) -> Result<Option<Vec<ManagedZone>>, String> {
+        cache
+            .ip6_zones
+            .get_or_init(|| async {
+                let mut out = Vec::new();
+                let mut start_from: Option<String> = None;
+                for _ in 0..MAX_IP6_ZONE_PAGES {
+                    let page = self
+                        .client
+                        .get(
+                            "zones",
+                            &[
+                                ("nameFilter", Some("*ip6.arpa.".into())),
+                                ("ignoreAccess", Some("true".into())),
+                                ("maxItems", Some("100".into())),
+                                ("startFrom", start_from.take()),
+                            ],
+                        )
+                        .await
+                        .map_err(|e| format!("could not list ip6.arpa zones: {e}"))?;
+                    out.extend(
+                        page.get("zones")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(zone_from)
+                            .filter(|z| z.name.ends_with(".ip6.arpa.")),
+                    );
+                    match page.get("nextId").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                        Some(n) => start_from = Some(n.to_string()),
+                        None => return Ok(Some(out)),
+                    }
+                }
+                Ok(None)
+            })
+            .await
+            .clone()
     }
 
     /// The VinylDNS zone that holds the PTR for `ip`, the way VinylDNS picks
@@ -219,7 +343,15 @@ impl VinylDnsServer {
                 Ok(None)
             }
             IpAddr::V6(_) => {
-                for candidate in v6_candidates(&dns::ptr_name(ip)) {
+                let ptr = dns::ptr_name(ip);
+                if let Some(zones) = self.ip6_zones(cache).await? {
+                    // The longest zone whose name is a suffix of the PTR name.
+                    return Ok(zones
+                        .into_iter()
+                        .filter(|z| ptr.ends_with(&format!(".{}", z.name)))
+                        .max_by_key(|z| z.name.len()));
+                }
+                for candidate in v6_candidates(&ptr) {
                     if let Some(z) = self.managed_zone(&candidate, cache).await? {
                         return Ok(Some(z));
                     }
@@ -256,40 +388,72 @@ impl VinylDnsServer {
         if !zone.readable {
             return Err(LookupError::NoAccess(zone.name.clone()));
         }
-        let key = (zone.id.clone(), types.to_string());
         let rel = rel.to_ascii_lowercase();
-        let index = lock(&cache.indexes).get(&key).cloned();
-        let index = match index {
-            Some(i) => i,
-            None => {
-                let built = self.build_index(zone, types).await?;
-                lock(&cache.indexes).insert(key, built.clone());
-                built
-            }
-        };
-        match index {
+        match self.index(zone, types, cache).await? {
             ZoneIndex::Loaded(map) => Ok(map.get(&rel).cloned().unwrap_or_default()),
             ZoneIndex::PerName => {
-                let filter = if rel == "@" { zone.name.clone() } else { rel.clone() };
-                let page = self
-                    .zone_record_page(
-                        zone,
-                        &[
-                            ("recordNameFilter", Some(filter)),
-                            ("recordTypeFilter", Some(types.into())),
-                        ],
-                        None,
-                    )
-                    .await?;
-                Ok(page
-                    .0
-                    .into_iter()
-                    .filter(|rs| {
+                // The apex is stored as the zone name (zone sync) or as `@`.
+                let filters = if rel == "@" {
+                    vec![zone.name.clone(), "@".into()]
+                } else {
+                    vec![rel.clone()]
+                };
+                let mut out = Vec::new();
+                for filter in filters {
+                    let page = self
+                        .zone_record_page(zone, &type_filter(types, Some(filter)), None)
+                        .await?;
+                    out.extend(page.0.into_iter().filter(|rs| has_type(rs, types)).filter(|rs| {
                         index_key(rs.get("name").and_then(Value::as_str).unwrap_or_default(), &zone.name) == rel
-                    })
-                    .collect())
+                    }));
+                }
+                Ok(out)
             }
         }
+    }
+
+    async fn index(&self, zone: &ManagedZone, types: &str, cache: &LookupCache) -> Result<ZoneIndex, LookupError> {
+        slot(&cache.indexes, &(zone.id.clone(), types.to_string()))
+            .get_or_init(|| self.build_index(zone, types))
+            .await
+            .clone()
+    }
+
+    /// The names that exist in a zone (with ancestors), when the zone is small
+    /// enough to index with all record types; `None` otherwise.
+    pub(super) async fn zone_names(
+        &self,
+        zone: &ManagedZone,
+        cache: &LookupCache,
+    ) -> Result<Option<HashSet<String>>, LookupError> {
+        if !zone.readable {
+            return Err(LookupError::NoAccess(zone.name.clone()));
+        }
+        Ok(match self.index(zone, "", cache).await? {
+            ZoneIndex::Loaded(map) => Some(existing_names(&map)),
+            ZoneIndex::PerName => None,
+        })
+    }
+
+    /// The name at which `name` is delegated away from `zone` by an NS record
+    /// set below the apex (the name itself or an ancestor), if any. Records at
+    /// or below that cut are served by the delegated zone's servers, not `zone`.
+    pub(super) async fn delegation_cut(
+        &self,
+        zone: &ManagedZone,
+        name: &str,
+        cache: &LookupCache,
+    ) -> Result<Option<String>, LookupError> {
+        let zone_name = dns::canonical_name(&zone.name);
+        let mut candidate = dns::canonical_name(name);
+        while candidate != zone_name && candidate.ends_with(&format!(".{zone_name}")) {
+            let rel = relative_name(&candidate, &zone_name);
+            if !self.record_sets_named(zone, &rel, "NS", cache).await?.is_empty() {
+                return Ok(Some(candidate));
+            }
+            candidate = dns::parent_name(&candidate);
+        }
+        Ok(None)
     }
 
     async fn build_index(&self, zone: &ManagedZone, types: &str) -> Result<ZoneIndex, LookupError> {
@@ -297,9 +461,9 @@ impl VinylDnsServer {
         let mut start_from: Option<String> = None;
         for _ in 0..MAX_INDEX_PAGES {
             let (sets, next) = self
-                .zone_record_page(zone, &[("recordTypeFilter", Some(types.into()))], start_from.take())
+                .zone_record_page(zone, &type_filter(types, None), start_from.take())
                 .await?;
-            for rs in sets {
+            for rs in sets.into_iter().filter(|rs| has_type(rs, types)) {
                 let k = index_key(rs.get("name").and_then(Value::as_str).unwrap_or_default(), &zone.name);
                 map.entry(k).or_default().push(rs);
             }
@@ -350,47 +514,98 @@ impl VinylDnsServer {
         Ok((sets, next))
     }
 
-    /// The live nameservers of the zone `name` belongs to (cached per zone cut
-    /// of `name`'s parent, so all addresses in one network share a lookup).
+    /// The live nameservers of the zone `name` belongs to. The zone cut is
+    /// found by walking up from `name` with NS queries; every name visited is
+    /// cached, so other names in the same zone stop at the cached results.
     pub(super) async fn live_zone(&self, name: &str, cache: &LookupCache) -> Result<LiveZone, String> {
-        let key = dns::parent_name(name);
-        if let Some(found) = lock(&cache.live).get(&key) {
-            return found.clone();
-        }
-        let result = async {
-            let (zone, hosts) = dns::find_zone_cut(name).await?;
-            let mut servers = Vec::new();
-            for host in hosts.into_iter().take(dns::MAX_DISCOVERED_NAMESERVERS) {
-                match dns::resolve_nameserver(&host).await {
-                    Ok(addrs) => servers.extend(addrs.into_iter().map(|a| (host.clone(), a))),
-                    Err(e) => tracing::warn!(%host, error = %e, "could not resolve nameserver"),
+        let resolver = cache.resolver()?;
+        let mut candidate = dns::canonical_name(name);
+        let (zone, hosts) = loop {
+            if candidate == "." {
+                return Err(format!("no enclosing zone with NS records found for {name}"));
+            }
+            let found = slot(&cache.cuts, &candidate)
+                .get_or_init(|| dns::ns_hosts_at(&resolver, &candidate))
+                .await
+                .clone()?;
+            if let Some(hosts) = found {
+                break (candidate, hosts);
+            }
+            candidate = dns::parent_name(&candidate);
+        };
+        slot(&cache.live, &zone)
+            .get_or_init(|| async {
+                let mut servers = Vec::new();
+                for host in hosts.into_iter().take(dns::MAX_DISCOVERED_NAMESERVERS) {
+                    match dns::resolve_nameserver(&host).await {
+                        Ok(addrs) => servers.extend(addrs.into_iter().map(|a| (host.clone(), a))),
+                        Err(e) => tracing::warn!(%host, error = %e, "could not resolve nameserver"),
+                    }
                 }
-            }
-            if servers.is_empty() {
-                return Err(format!("no reachable nameservers found for {zone}"));
-            }
-            Ok(LiveZone { zone, servers })
-        }
-        .await;
-        lock(&cache.live).insert(key, result.clone());
-        result
+                if servers.is_empty() {
+                    return Err(format!("no reachable nameservers found for {zone}"));
+                }
+                Ok(LiveZone {
+                    zone: zone.clone(),
+                    servers,
+                })
+            })
+            .await
+            .clone()
     }
 
     /// All addresses of a host from the system resolver, cached.
     pub(super) async fn host_addresses(&self, host: &str, cache: &LookupCache) -> Result<Vec<IpAddr>, String> {
         let key = dns::canonical_name(host);
-        if let Some(found) = lock(&cache.addresses).get(&key) {
-            return found.clone();
-        }
-        let result = dns::lookup_addresses(&key).await;
-        lock(&cache.addresses).insert(key, result.clone());
-        result
+        let resolver = cache.resolver()?;
+        slot(&cache.addresses, &key)
+            .get_or_init(|| dns::lookup_addresses_with(&resolver, &key))
+            .await
+            .clone()
     }
+}
+
+/// Whether a record set has one of `types` (comma-separated; empty means any).
+/// Checked here as well as by VinylDNS's `recordTypeFilter`.
+fn has_type(rs: &Value, types: &str) -> bool {
+    types.is_empty()
+        || rs
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|t| types.split(',').any(|want| want.trim().eq_ignore_ascii_case(t)))
+}
+
+/// Query filters for a record listing: `types` empty means all types.
+fn type_filter(types: &str, name: Option<String>) -> Vec<(&'static str, Option<String>)> {
+    let mut out = Vec::new();
+    if let Some(n) = name {
+        out.push(("recordNameFilter", Some(n)));
+    }
+    if !types.is_empty() {
+        out.push(("recordTypeFilter", Some(types.to_string())));
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wildcards_match_at_the_closest_encloser() {
+        let index: HashMap<String, Vec<Value>> = ["a.b", "txt-only", "*", "*.b"]
+            .into_iter()
+            .map(|n| (n.to_string(), vec![]))
+            .collect();
+        let existing = existing_names(&index);
+        // b exists as an empty non-terminal, so x.b uses *.b.
+        assert_eq!(wildcard_for("x.b", &existing).as_deref(), Some("*.b"));
+        assert_eq!(wildcard_for("c.d", &existing).as_deref(), Some("*"));
+        assert_eq!(wildcard_for("y.a.b", &existing).as_deref(), Some("*.a.b"));
+        // A name with records of other types is not covered by a wildcard.
+        assert_eq!(wildcard_for("txt-only", &existing), None);
+        assert_eq!(wildcard_for("@", &existing), None);
+    }
 
     #[test]
     fn relative_names() {

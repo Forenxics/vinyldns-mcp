@@ -3,9 +3,12 @@
 //! VinylDNS is asked first; when the matching zone isn't in VinylDNS (or
 //! the user can't read it), live DNS is asked and the result says so.
 
-use std::collections::HashMap;
-use std::net::IpAddr;
-use std::sync::Mutex;
+use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use tokio::sync::OnceCell;
 
 use futures_util::{StreamExt, stream};
 use hickory_proto::op::ResponseCode;
@@ -14,7 +17,7 @@ use serde_json::{Map, Value, json};
 
 use super::VinylDnsServer;
 use super::dns_check::{CONCURRENCY, MAX_DETAILED_PROBLEMS};
-use super::lookup::{LookupCache, LookupError, ManagedZone, records, relative_name};
+use super::lookup::{LookupCache, LookupError, ManagedZone, records, relative_name, wildcard_for};
 use crate::dns;
 
 /// The PTR targets found for one address.
@@ -44,11 +47,25 @@ pub(super) struct AddressLookup {
     pub error: Option<String>,
 }
 
+/// Overall time budget for one `check_forward_reverse` call.
+pub(super) const FWDREV_BUDGET: Duration = Duration::from_secs(60);
+
 /// Per-call state for `check_forward_reverse`.
-#[derive(Default)]
 pub(super) struct FwdRevCtx {
     pub lookups: LookupCache,
-    targets: Mutex<HashMap<String, AddressLookup>>,
+    targets: Mutex<HashMap<String, Arc<OnceCell<AddressLookup>>>>,
+    /// Live nameserver addresses that didn't answer once: not asked again.
+    dead: Mutex<HashSet<SocketAddr>>,
+}
+
+impl FwdRevCtx {
+    pub fn new(dns_timeout: Duration) -> Self {
+        Self {
+            lookups: LookupCache::new(dns_timeout),
+            targets: Mutex::default(),
+            dead: Mutex::default(),
+        }
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -83,8 +100,9 @@ impl VinylDnsServer {
             }
         };
         let reason = match &zone {
-            Some(z) => match self.vinyldns_ptr(ip, &ptr, z, ctx).await {
-                Ok(found) => return found,
+            Some(z) => match self.delegated_or_ptr(ip, &ptr, z, ctx).await {
+                Ok(Ok(found)) => return found,
+                Ok(Err(reason)) => reason,
                 Err(LookupError::NoAccess(name)) => format!("no access to {name} in VinylDNS"),
                 Err(LookupError::Failed(e)) => {
                     return PtrLookup {
@@ -100,6 +118,21 @@ impl VinylDnsServer {
         let mut found = self.live_ptr(&ptr, ctx).await;
         found.reason = Some(reason);
         found
+    }
+
+    /// The PTR from VinylDNS, or (as `Err`) the reason to ask live DNS when the
+    /// name is delegated out of the zone by NS records.
+    async fn delegated_or_ptr(
+        &self,
+        ip: IpAddr,
+        ptr: &str,
+        zone: &ManagedZone,
+        ctx: &FwdRevCtx,
+    ) -> Result<Result<PtrLookup, String>, LookupError> {
+        if let Some(cut) = self.delegation_cut(zone, ptr, &ctx.lookups).await? {
+            return Ok(Err(format!("{} delegates {cut} to other nameservers", zone.name)));
+        }
+        self.vinyldns_ptr(ip, ptr, zone, ctx).await.map(Ok)
     }
 
     async fn vinyldns_ptr(
@@ -136,6 +169,10 @@ impl VinylDnsServer {
             let followed = self.ptr_at_name(&alias, ctx).await;
             out.targets = followed.targets;
             out.error = followed.error;
+            // Report the zone the PTR actually came from.
+            if followed.zone.is_some() {
+                out.zone = followed.zone;
+            }
             if followed.source == "live_dns" {
                 out.source = "live_dns";
                 out.reason = followed.reason;
@@ -213,13 +250,22 @@ impl VinylDnsServer {
             let mut last_error = None;
             let mut answer = None;
             for (label, addr) in &live.servers {
+                if lock(&ctx.dead).contains(addr) {
+                    last_error = Some(format!("{label} ({addr}) did not answer earlier in this check"));
+                    continue;
+                }
                 match dns::query_message(*addr, &name, RecordType::PTR, self.dns_timeout, true).await {
                     Ok(raw) if matches!(raw.rcode, ResponseCode::NoError | ResponseCode::NXDomain) => {
                         answer = Some(raw);
                         break;
                     }
                     Ok(raw) => last_error = Some(format!("{label} answered {}", raw.rcode)),
-                    Err(e) => last_error = Some(format!("{label}: {e}")),
+                    Err(e) => {
+                        if matches!(e, dns::QueryError::Unreachable(_)) {
+                            lock(&ctx.dead).insert(*addr);
+                        }
+                        last_error = Some(format!("{label}: {e}"));
+                    }
                 }
             }
             let Some(raw) = answer else {
@@ -258,19 +304,17 @@ impl VinylDnsServer {
     /// answer is final), then the system resolver. Cached per name.
     pub(super) async fn address_lookup(&self, name: &str, ctx: &FwdRevCtx) -> AddressLookup {
         let name = dns::canonical_name(name);
-        if let Some(found) = lock(&ctx.targets).get(&name) {
-            return found.clone();
-        }
-        let found = self.address_lookup_uncached(&name, ctx).await;
-        lock(&ctx.targets).insert(name, found.clone());
-        found
+        let cell = lock(&ctx.targets).entry(name.clone()).or_default().clone();
+        cell.get_or_init(|| self.address_lookup_uncached(&name, ctx))
+            .await
+            .clone()
     }
 
     async fn address_lookup_uncached(&self, name: &str, ctx: &FwdRevCtx) -> AddressLookup {
         match self.forward_zone_for(name, &ctx.lookups).await {
-            Ok(Some(zone)) => match self.vinyldns_addresses(name, &zone, ctx).await {
-                Ok(found) => return found,
-                Err(LookupError::NoAccess(_)) => {}
+            Ok(Some(zone)) => match self.delegation_cut(&zone, name, &ctx.lookups).await {
+                // Delegated away from the VinylDNS zone: live DNS has the answer.
+                Ok(Some(_)) | Err(LookupError::NoAccess(_)) => {}
                 Err(LookupError::Failed(e)) => {
                     return AddressLookup {
                         source: "vinyldns",
@@ -278,6 +322,17 @@ impl VinylDnsServer {
                         ..Default::default()
                     };
                 }
+                Ok(None) => match self.vinyldns_addresses(name, &zone, ctx).await {
+                    Ok(found) => return found,
+                    Err(LookupError::NoAccess(_)) => {}
+                    Err(LookupError::Failed(e)) => {
+                        return AddressLookup {
+                            source: "vinyldns",
+                            error: Some(e),
+                            ..Default::default()
+                        };
+                    }
+                },
             },
             Ok(None) => {}
             Err(e) => {
@@ -314,18 +369,25 @@ impl VinylDnsServer {
             ..Default::default()
         };
         collect_addresses(&sets, &mut out);
-        if out.addresses.is_empty() && out.cname.is_none() && rel != "@" {
-            // A wildcard one level up (`*.rest`) also answers for the name.
-            let wild = match rel.split_once('.') {
-                Some((_, rest)) => format!("*.{rest}"),
-                None => "*".to_string(),
+        if sets.is_empty() && rel != "@" {
+            // RFC 4592: a wildcard at the closest encloser answers for a name
+            // that doesn't exist. In zones too large to index with all types,
+            // only the wildcard one level up is checked.
+            let wild = match self.zone_names(zone, &ctx.lookups).await? {
+                Some(existing) => wildcard_for(&rel, &existing),
+                None => Some(match rel.split_once('.') {
+                    Some((_, rest)) => format!("*.{rest}"),
+                    None => "*".to_string(),
+                }),
             };
-            let sets = self
-                .record_sets_named(zone, &wild, "A,AAAA,CNAME", &ctx.lookups)
-                .await?;
-            if !sets.is_empty() {
-                out.wildcard = true;
-                collect_addresses(&sets, &mut out);
+            if let Some(wild) = wild {
+                let sets = self
+                    .record_sets_named(zone, &wild, "A,AAAA,CNAME", &ctx.lookups)
+                    .await?;
+                if !sets.is_empty() {
+                    out.wildcard = true;
+                    collect_addresses(&sets, &mut out);
+                }
             }
         }
         out.addresses.sort();
@@ -454,7 +516,9 @@ impl VinylDnsServer {
         record_sets: &[Value],
         include_ok: bool,
     ) -> Value {
-        let ctx = FwdRevCtx::default();
+        let ctx = FwdRevCtx::new(self.dns_timeout);
+        let deadline = tokio::time::Instant::now() + FWDREV_BUDGET;
+        let started = Instant::now();
         let mut skipped = Vec::new();
         // Build the futures first: a closure inside the stream would hit
         // rustc's higher-ranked lifetime limitation for `Send` futures.
@@ -472,6 +536,10 @@ impl VinylDnsServer {
                     reverse_items.push((name.clone(), ip, dns::canonical_name(target)));
                 }
             } else {
+                if name.starts_with("*.") {
+                    skipped.push(json!({ "name": name, "reason": "a wildcard name, which no PTR can name" }));
+                    continue;
+                }
                 for addr in records(rs).filter_map(|r| field(r, "address")) {
                     match addr.trim().parse::<IpAddr>() {
                         Ok(ip) => forward_items.push((name.clone(), ip)),
@@ -482,19 +550,37 @@ impl VinylDnsServer {
                 }
             }
         }
+        // Each item gets what is left of the call's time budget; items still
+        // running when it ends are reported as `unchecked`.
+        let unchecked =
+            |name: String, ip: IpAddr| json!({ "name": name, "address": ip.to_string(), "status": "unchecked" });
         let results: Vec<Value> = if reverse {
             futures.extend(reverse_items.into_iter().map(|(n, ip, t)| {
-                Box::pin(self.check_reverse(n, ip, t, &ctx))
-                    as std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + '_>>
+                let ctx = &ctx;
+                Box::pin(async move {
+                    match tokio::time::timeout_at(deadline, self.check_reverse(n.clone(), ip, t, ctx)).await {
+                        Ok(v) => v,
+                        Err(_) => unchecked(n, ip),
+                    }
+                }) as std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + '_>>
             }));
             stream::iter(futures).buffer_unordered(CONCURRENCY).collect().await
         } else {
             futures.extend(forward_items.into_iter().map(|(n, ip)| {
-                Box::pin(self.check_forward(n, ip, &ctx))
-                    as std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + '_>>
+                let ctx = &ctx;
+                Box::pin(async move {
+                    match tokio::time::timeout_at(deadline, self.check_forward(n.clone(), ip, ctx)).await {
+                        Ok(v) => v,
+                        Err(_) => unchecked(n, ip),
+                    }
+                }) as std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + '_>>
             }));
             stream::iter(futures).buffer_unordered(CONCURRENCY).collect().await
         };
+        tracing::debug!(
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "forward/reverse check done"
+        );
         summarize(zone_name, reverse, record_sets.len(), results, skipped, include_ok)
     }
 }
@@ -511,11 +597,18 @@ fn summarize(
         .sort_by(|a, b| (a["name"].as_str(), a["address"].as_str()).cmp(&(b["name"].as_str(), b["address"].as_str())));
     let mut counts: Map<String, Value> = Map::new();
     let (mut problems, mut notes, mut ok) = (Vec::new(), Vec::new(), Vec::new());
+    let mut unchecked: Vec<String> = Vec::new();
     for r in results {
         let status = r["status"].as_str().unwrap_or("error").to_string();
         let n = counts.get(&status).and_then(Value::as_u64).unwrap_or(0) + 1;
         counts.insert(status.clone(), json!(n));
-        if PROBLEMS.contains(&status.as_str()) {
+        if status == "unchecked" {
+            unchecked.push(format!(
+                "{} {}",
+                r["name"].as_str().unwrap_or("?"),
+                r["address"].as_str().unwrap_or("?")
+            ));
+        } else if PROBLEMS.contains(&status.as_str()) {
             problems.push(r);
         } else if NOTES.contains(&status.as_str()) {
             notes.push(r);
@@ -567,6 +660,9 @@ fn summarize(
     }
     if include_ok {
         out["ok"] = json!(ok);
+    }
+    if !unchecked.is_empty() {
+        out["unchecked"] = json!(unchecked);
     }
     out
 }

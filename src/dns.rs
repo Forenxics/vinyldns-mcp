@@ -200,19 +200,11 @@ impl fmt::Display for QueryError {
     }
 }
 
-/// Classifies a socket error: errors that mean "nothing answered" are
-/// `Unreachable`, so they are treated like timeouts.
+/// A socket error means no usable answer arrived (or nothing was even sent:
+/// no IPv6 on this host, a local firewall), so it is `Unreachable` and treated
+/// like a timeout. `Failed` is kept for answers that arrived but were unusable.
 fn io_error(what: &str, e: &io::Error) -> QueryError {
-    let msg = format!("{what} failed: {e}");
-    match e.kind() {
-        io::ErrorKind::NetworkUnreachable
-        | io::ErrorKind::HostUnreachable
-        | io::ErrorKind::ConnectionRefused
-        | io::ErrorKind::ConnectionReset
-        | io::ErrorKind::AddrNotAvailable
-        | io::ErrorKind::TimedOut => QueryError::Unreachable(msg),
-        _ => QueryError::Failed(msg),
-    }
+    QueryError::Unreachable(format!("{what} failed: {e}"))
 }
 
 /// A decoded DNS answer with all sections, for any response code.
@@ -460,7 +452,11 @@ pub fn serial_cmp(a: u32, b: u32) -> Option<Ordering> {
 /// All addresses of a host name (A and AAAA), from the system resolver. A name
 /// that doesn't exist or has no addresses gives an empty list.
 pub async fn lookup_addresses(host: &str) -> Result<Vec<IpAddr>, String> {
-    let resolver = system_resolver()?;
+    lookup_addresses_with(&system_resolver()?, host).await
+}
+
+/// [`lookup_addresses`] with a given resolver, so one call's lookups share its cache.
+pub async fn lookup_addresses_with(resolver: &SystemResolver, host: &str) -> Result<Vec<IpAddr>, String> {
     match resolver.lookup_ip(canonical_name(host)).await {
         Ok(ips) => {
             let mut out: Vec<IpAddr> = ips.iter().collect();
@@ -493,30 +489,37 @@ async fn find_cut(name: &str, include_root: bool) -> Result<(String, Vec<String>
         if candidate == "." && !include_root {
             return Err(format!("no enclosing zone with NS records found for {name}"));
         }
-        match resolver.lookup(candidate.as_str(), RecordType::NS).await {
-            Ok(found) => {
-                let mut hosts: Vec<String> = found
-                    .answers()
-                    .iter()
-                    .filter(|r| same_name(&r.name, &candidate))
-                    .filter_map(|r| match &r.data {
-                        RData::NS(n) => Some(name_text(&n.0)),
-                        _ => None,
-                    })
-                    .collect();
-                hosts.sort();
-                hosts.dedup();
-                if !hosts.is_empty() {
-                    return Ok((candidate, hosts));
-                }
-            }
-            Err(e) if e.is_nx_domain() || e.is_no_records_found() => {}
-            Err(e) => return Err(format!("NS lookup for {candidate} failed: {e}")),
+        if let Some(hosts) = ns_hosts_at(&resolver, &candidate).await? {
+            return Ok((candidate, hosts));
         }
         if candidate == "." {
             return Err(format!("no enclosing zone with NS records found for {name}"));
         }
         candidate = parent_name(&candidate);
+    }
+}
+
+/// The NS hosts of `name` if it is a zone cut (has NS records), else `None`.
+/// One step of a zone-cut walk, so callers can cache each name they visit.
+pub async fn ns_hosts_at(resolver: &SystemResolver, name: &str) -> Result<Option<Vec<String>>, String> {
+    let qname = dns_name(name)?;
+    match resolver.lookup(qname, RecordType::NS).await {
+        Ok(found) => {
+            let mut hosts: Vec<String> = found
+                .answers()
+                .iter()
+                .filter(|r| same_name(&r.name, name))
+                .filter_map(|r| match &r.data {
+                    RData::NS(n) => Some(name_text(&n.0)),
+                    _ => None,
+                })
+                .collect();
+            hosts.sort();
+            hosts.dedup();
+            Ok((!hosts.is_empty()).then_some(hosts))
+        }
+        Err(e) if e.is_nx_domain() || e.is_no_records_found() => Ok(None),
+        Err(e) => Err(format!("NS lookup for {name} failed: {e}")),
     }
 }
 
@@ -565,7 +568,7 @@ fn preferred_ip(ips: impl Iterator<Item = IpAddr>) -> Option<IpAddr> {
 pub async fn discover_nameservers(zone: &str) -> Result<Vec<(String, SocketAddr)>, String> {
     let resolver = system_resolver()?;
     let ns = resolver
-        .lookup(canonical_name(zone), RecordType::NS)
+        .lookup(dns_name(zone)?, RecordType::NS)
         .await
         .map_err(|e| format!("NS lookup for {zone} failed: {e}"))?;
     let mut hosts: Vec<String> = ns
@@ -595,7 +598,21 @@ pub async fn discover_nameservers(zone: &str) -> Result<Vec<(String, SocketAddr)
     Ok(out)
 }
 
-fn system_resolver() -> Result<Resolver<hickory_resolver::net::runtime::TokioRuntimeProvider>, String> {
+/// The resolver built from the system's DNS configuration.
+pub type SystemResolver = Resolver<hickory_resolver::net::runtime::TokioRuntimeProvider>;
+
+/// A system resolver whose queries give up after `timeout`, with one retry.
+pub fn system_resolver_with_timeout(timeout: Duration) -> Result<SystemResolver, String> {
+    let mut builder =
+        Resolver::builder_tokio().map_err(|e| format!("could not load the system DNS configuration: {e}"))?;
+    builder.options_mut().timeout = timeout;
+    builder.options_mut().attempts = 1;
+    builder
+        .build()
+        .map_err(|e| format!("could not load the system DNS configuration: {e}"))
+}
+
+pub fn system_resolver() -> Result<SystemResolver, String> {
     Resolver::builder_tokio()
         .and_then(|b| b.build())
         .map_err(|e| format!("could not load the system DNS configuration: {e}"))

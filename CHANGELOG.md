@@ -31,7 +31,8 @@ All notable changes to this project are documented here. The format follows
   each A and AAAA address has a PTR naming the host; in a reverse zone (including RFC 2317
   classless zones) that each PTR target resolves back to the address. It reads VinylDNS
   first, using the reverse zone VinylDNS would pick, and falls back to live DNS for names
-  outside VinylDNS or in zones the user can't read, saying why. It follows RFC 2317 CNAMEs.
+  outside VinylDNS, in zones the user can't read, or delegated by NS records to other
+  servers, saying why. It follows RFC 2317 CNAMEs. A call is limited to 60 seconds.
   Statuses: `ok`, `missing_ptr`, `ptr_mismatch`, `ptr_dangling`, `error`, and the notes
   `ptr_names_other_host` (shared address), `target_is_cname` and `ok_via_wildcard`
   (task 32).
@@ -39,8 +40,8 @@ All notable changes to this project are documented here. The format follows
   delegates, it sends each nameserver address a non-recursive SOA query and reports lame,
   unreachable and address-less nameservers, SOA serials that differ (RFC 1982), NS sets that
   differ between the parent zone, VinylDNS and the zone's own servers, and missing or wrong
-  glue. `nameserver_addresses` maps private nameserver names to addresses. A run is limited
-  to 60 seconds (task 33).
+  glue. `nameserver_addresses` maps private nameserver names to addresses. A call, including
+  the parent lookup, is limited to 60 seconds (task 33).
 - `scripts/smoke_test_fwdrev.py`: live test for both tools on the quickstart's forward,
   reverse and classless reverse zones.
 - CI: the live smoke tests (records, DNS cross-check, admin, policy) run against the VinylDNS

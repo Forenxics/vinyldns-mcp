@@ -1424,7 +1424,10 @@ impl VinylDnsServer {
         if name.contains('/') {
             // RFC 2317 classless names hold a "/", which zones/name/{name} can't
             // carry (an encoded slash breaks the request signature).
-            return match self.managed_zone(&name, &lookup::LookupCache::default()).await {
+            return match self
+                .managed_zone(&name, &lookup::LookupCache::new(self.dns_timeout))
+                .await
+            {
                 Ok(Some(z)) => Ok(z.id),
                 Ok(None) => Err(tool_error(format!(
                     "no zone named {name} exists in VinylDNS; check the name with list_zones"

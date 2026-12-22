@@ -90,7 +90,8 @@ def main():
         created += [(ok_id, create(ok_id, good, "A", [{"address": "192.0.2.30"}])),
                     (ok_id, create(ok_id, missing, "A", [{"address": "192.0.2.31"}])),
                     (ok_id, create(ok_id, other, "A", [{"address": "192.0.2.32"}])),
-                    # The classless zone's PTR is reached through the /24 zone's CNAME 193 -> 193.192/30.
+                    # 192.0.2.193 is covered by the classless zone 192/30, which VinylDNS picks
+                    # directly (the CNAME hop through the /24 is covered by the e2e tests).
                     (ok_id, create(ok_id, f"fr{tag}-classless", "A", [{"address": "192.0.2.193"}]))]
         # Reverse side: 30 is right, 32 names a host whose A is elsewhere, 33 dangles.
         created += [(rev_id, create(rev_id, "30", "PTR", [{"ptrdname": f"{good}.ok."}])),

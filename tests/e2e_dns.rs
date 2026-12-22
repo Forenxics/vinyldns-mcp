@@ -319,6 +319,7 @@ fn ns(owner: &str, host: &str) -> Record {
 
 const ZONE_ID: &str = "11111111-2222-3333-4444-555555555555";
 const REVERSE_ID: &str = "99999999-2222-3333-4444-555555555555";
+const CLASSLESS_ID: &str = "88888888-2222-3333-4444-555555555555";
 
 /// A forward zone `example.test.` (a reserved TLD, so the live parent check
 /// can't find a real delegation) with the given record sets.
@@ -492,6 +493,14 @@ async fn forward_reverse_reports_each_kind_of_mismatch() {
             rs("a5", "primary", "A", 300, json!([{ "address": "192.0.2.13" }])),
             // The PTR of .12 names this host, which lives at another address.
             rs("a6", "elsewhere", "A", 300, json!([{ "address": "192.0.2.99" }])),
+            // .20 is in an RFC 2317 block whose zone name (16-28) isn't a CIDR:
+            // the /24 points at it with a CNAME, and its PTR names another host.
+            rs("a7", "classless", "A", 300, json!([{ "address": "192.0.2.20" }])),
+            // A wildcard answers for x.wild.example.test.; no PTR can name `*`.
+            rs("a8", "*.wild", "A", 300, json!([{ "address": "192.0.2.15" }])),
+            rs("c1", "cn", "CNAME", 300, json!([{ "cname": "primary.example.test." }])),
+            // A delegated subzone: its names are answered by its own servers.
+            rs("n1", "sub", "NS", 300, json!([{ "nsdname": "ns.elsewhere.invalid." }])),
         ],
     )
     .await;
@@ -511,7 +520,24 @@ async fn forward_reverse_reports_each_kind_of_mismatch() {
             ptr("p3", "12", "elsewhere.example.test."),
             ptr("p4", "13", "primary.example.test."),
             ptr("p5", "14", "gone.example.test."),
+            ptr("p6", "15", "x.wild.example.test."),
+            ptr("p7", "16", "cn.example.test."),
+            ptr("p8", "17", "host.sub.example.test."),
+            rs(
+                "c2",
+                "20",
+                "CNAME",
+                300,
+                json!([{ "cname": "20.16-28.2.0.192.in-addr.arpa." }]),
+            ),
         ],
+    )
+    .await;
+    mock_zone(
+        &api,
+        CLASSLESS_ID,
+        "16-28.2.0.192.in-addr.arpa.",
+        vec![ptr("p9", "20", "someone-else.example.test.")],
     )
     .await;
     let client = client(&api).await;
@@ -539,6 +565,20 @@ async fn forward_reverse_reports_each_kind_of_mismatch() {
     assert_eq!(status(&fwd, "alias.example.test."), "ptr_names_other_host", "{fwd:#}");
     assert_eq!(fwd["counts"]["ok"], 2, "{fwd:#}");
     assert_eq!(fwd["problems"][0]["ptr"]["source"], "vinyldns", "{fwd:#}");
+    let classless = fwd["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["name"] == "classless.example.test.")
+        .unwrap_or_else(|| panic!("{fwd:#}"));
+    assert_eq!(classless["status"], "ptr_mismatch", "{fwd:#}");
+    assert_eq!(
+        classless["ptr"]["via_cname"], "20.16-28.2.0.192.in-addr.arpa.",
+        "{fwd:#}"
+    );
+    assert_eq!(classless["ptr"]["zone"], "16-28.2.0.192.in-addr.arpa.", "{fwd:#}");
+    assert_eq!(classless["ptr"]["targets"], json!(["someone-else.example.test."]));
+    assert_eq!(fwd["skipped"][0]["name"], "*.wild.example.test.", "{fwd:#}");
 
     let rev = json_of(&call(&client, "check_forward_reverse", json!({ "zone_id": REVERSE_ID })).await);
     assert_eq!(rev["mode"], "reverse", "{rev:#}");
@@ -546,4 +586,112 @@ async fn forward_reverse_reports_each_kind_of_mismatch() {
     assert_eq!(status(&rev, "14.2.0.192.in-addr.arpa."), "ptr_dangling", "{rev:#}");
     assert_eq!(rev["counts"]["ok"], 2, "{rev:#}");
     assert!(rev.get("ok").is_none(), "ok list only with include_ok: {rev:#}");
+    assert_eq!(status(&rev, "15.2.0.192.in-addr.arpa."), "ok_via_wildcard", "{rev:#}");
+    assert_eq!(status(&rev, "16.2.0.192.in-addr.arpa."), "target_is_cname", "{rev:#}");
+    // host.sub.example.test. is delegated away from example.test., so live DNS
+    // is asked instead of reporting a dangling PTR from VinylDNS's view.
+    let delegated = rev["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(rev["notes"].as_array().unwrap())
+        .find(|i| i["name"] == "17.2.0.192.in-addr.arpa.")
+        .unwrap_or_else(|| panic!("{rev:#}"));
+    assert_eq!(delegated["target"]["source"], "live_dns", "{rev:#}");
+}
+
+#[tokio::test]
+async fn reverse_zone_without_access_falls_back_to_live_dns() {
+    let api = MockServer::start().await;
+    mock_zone(
+        &api,
+        ZONE_ID,
+        "example.test.",
+        vec![rs("a1", "host", "A", 300, json!([{ "address": "192.0.2.10" }]))],
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path("/zones"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "zones": [] })))
+        .mount(&api)
+        .await;
+    let zone = json!({ "id": REVERSE_ID, "name": "2.0.192.in-addr.arpa.", "accessLevel": "NoAccess" });
+    Mock::given(method("GET"))
+        .and(path("/zones/name/2.0.192.in-addr.arpa."))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "zone": zone })))
+        .mount(&api)
+        .await;
+    let client = client(&api).await;
+    let out = json_of(&call(&client, "check_forward_reverse", json!({ "zone_id": ZONE_ID })).await);
+    // The live answer depends on this host's network; the fallback and its
+    // reason don't.
+    let item = out["problems"][0].clone();
+    assert_eq!(item["ptr"]["source"], "live_dns", "{out:#}");
+    assert_eq!(
+        item["ptr"]["reason"], "no access to 2.0.192.in-addr.arpa. in VinylDNS",
+        "{out:#}"
+    );
+    let requests = api.received_requests().await.unwrap();
+    assert!(
+        !requests.iter().any(|r| r.url.path().contains(REVERSE_ID)),
+        "records of a NoAccess zone must not be requested"
+    );
+}
+
+#[tokio::test]
+async fn delegations_report_unreachable_servers_and_missing_glue() {
+    let zone = "example.test.";
+    let ns1 = FakeDns::start(vec![soa(zone, 1), ns(zone, "ns1.example.test.")], vec![]).await;
+    // Nothing answers here: a bound but silent IPv4 socket, and an IPv6
+    // address with nothing listening (or no IPv6 at all on this host).
+    let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let api = MockServer::start().await;
+    mock_zone(
+        &api,
+        ZONE_ID,
+        zone,
+        vec![
+            rs("n1", zone, "NS", 300, json!([{ "nsdname": "ns1.example.test." }, { "nsdname": "ns5.example.test." }, { "nsdname": "ns6.example.test." }])),
+            // ns.deep.example.test. is inside deep.example.test., so the zone
+            // needs an A or AAAA record (glue) for it, and has none.
+            rs("n2", "deep", "NS", 300, json!([{ "nsdname": "ns.deep.example.test." }])),
+        ],
+    )
+    .await;
+    let client = client(&api).await;
+    let out = json_of(
+        &call(
+            &client,
+            "check_delegations",
+            json!({ "zone_id": zone, "nameserver_addresses": {
+                "ns1.example.test.": [ns1.addr.to_string()],
+                "ns5.example.test.": [silent.local_addr().unwrap().to_string()],
+                "ns6.example.test.": ["[::1]:9"],
+                "ns.deep.example.test.": [ns1.addr.to_string()],
+            }}),
+        )
+        .await,
+    );
+    let apex = &out["delegations"][0];
+    let issues = issues_of(apex);
+    assert!(
+        issues.contains(&("unreachable".into(), "ns5.example.test.".into())),
+        "{out:#}"
+    );
+    // No IPv6 address answered in the whole call: the IPv6 failure is a note.
+    assert!(
+        !issues.contains(&("unreachable".into(), "ns6.example.test.".into())),
+        "{out:#}"
+    );
+    assert!(out["notes"][0].as_str().unwrap().contains("IPv6"), "{out:#}");
+    let deep = out["delegations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["name"] == "deep.example.test.")
+        .unwrap();
+    assert!(
+        issues_of(deep).contains(&("missing_glue".into(), "ns.deep.example.test.".into())),
+        "{out:#}"
+    );
 }

@@ -126,11 +126,19 @@ Checks that forward and reverse records agree. The zone decides the direction:
 
 Each side is read from **VinylDNS first**: the reverse zone that VinylDNS would
 use for the address (a matching classless zone, then /24, /16 and /8; for IPv6,
-the longest matching zone), or the forward zone of the target name. A name that
+the longest matching zone), or the forward zone of the target name. Classless
+zones are found among the first 100 zones below the /24; IPv6 reverse zones from
+one listing of up to 1000 `ip6.arpa` zones (beyond that, one lookup per
+candidate name). A name that
 no VinylDNS zone holds, or a zone you cannot read, is looked up in **live DNS**
-instead, and the item says why (`reason`). A forward zone in VinylDNS is final:
-a name missing there is not looked up again in DNS. RFC 2317 CNAMEs from a /24
-zone into a classless zone are followed (`via_cname`).
+instead, and the item says why (`reason`). So is a name that the VinylDNS zone
+delegates to other nameservers with an NS record set below its apex. Otherwise a
+zone in VinylDNS is final: a name missing there is not looked up again in DNS.
+RFC 2317 CNAMEs from a /24 zone into a classless zone are followed (`via_cname`).
+Live DNS is found by walking up from the name with NS queries through the
+system resolver; each step is cached for the call, but the first IPv6 address
+in a network can take about 20 queries. Nameservers that don't answer are not
+asked again in the same call.
 
 | Status | Kind | Meaning |
 |---|---|---|
@@ -141,11 +149,17 @@ zone into a classless zone are followed (`via_cname`).
 | `error` | problem | A lookup failed; `error` says why |
 | `ptr_names_other_host` | note | The address is shared: its PTR names another host that also resolves to it. This is normal for shared addresses |
 | `target_is_cname` | note | The PTR target is a CNAME, which RFC 2181 advises against |
-| `ok_via_wildcard` | note | The target resolves to the address only through a wildcard record |
+| `ok_via_wildcard` | note | The target resolves to the address only through a wildcard record (RFC 4592: at the closest existing ancestor; in zones too large to index, about 2000 record sets, only one level up) |
 
-The result has `counts` per status, up to 50 `problems` and 50 `notes` in full
-(the rest as `more_problems` and `more_notes`), `skipped` names that are not a
-single address, and the `ok` items when `include_ok` is true.
+`target_is_cname` and `ok_via_wildcard` come only from VinylDNS data: the system
+resolver follows CNAMEs and wildcards without saying so.
+
+The result has `checked` (record sets read), `counts` per status (one item per
+address, or per PTR target), up to 50 `problems` and 50 `notes` in full (the rest
+as `more_problems` and `more_notes`), and the `ok` items when `include_ok` is
+true. `skipped` lists names that are not a single address and wildcard names
+(`*.…`), which no PTR can name. The call stops after 60 seconds: addresses not
+checked by then are listed in `unchecked`, and `truncated` is true.
 
 ### `check_delegations`
 
@@ -164,7 +178,7 @@ reported:
 | `vinyldns` | The NS record set in VinylDNS (the zone apex, or the subzone's NS record set) |
 | `parent` | Live DNS: the parent zone's nameservers, asked for the zone's NS records (apex only). Their glue is checked too |
 | `vinyldns_parent` | The parent zone's NS record set, when the parent zone is also in VinylDNS (apex only) |
-| `child` | The zone's own NS records, from its first authoritative nameserver |
+| `child` | The zone's own NS records, from its first authoritative nameserver. Hosts that only this source lists are probed too |
 
 | Issue | Meaning |
 |---|---|
@@ -174,7 +188,7 @@ reported:
 | `serial_inconsistent` | The servers report different SOA serials. The reference is the most common serial; each other server is `behind`, `ahead` or `incomparable` (RFC 1982) |
 | `ns_mismatch` | The NS sets differ between sources; `missing_from` lists the hosts each source lacks |
 | `missing_glue` | A subzone's nameserver is inside the subzone, but the zone has no A or AAAA record for it |
-| `glue_mismatch` | The glue for a nameserver differs from its A and AAAA records |
+| `glue_mismatch` | The parent's glue for a nameserver inside the zone holds addresses (`stale_glue`) that the nameserver no longer has. Glue for only one address family is not reported: it is common, and referrals may drop it to fit |
 | `not_delegated` | The parent says the zone does not exist, or has no NS records for it |
 | `parent_unchecked` | The parent zone or its nameservers could not be reached |
 | `error` | Reading VinylDNS failed |
@@ -183,10 +197,13 @@ Nameserver host names are resolved with the system resolver (glue is used when
 they don't resolve). For private or split-horizon nameservers, map their names
 with `nameserver_addresses`, e.g. `{"ns1.example.com.": ["10.0.0.53", "10.0.0.54:5353"]}`.
 `VINYLDNS_MCP_DNS_NAMESERVERS` is not used here: this tool checks the
-delegation's own servers. If no IPv6 address answers during the whole call, IPv6
-failures are folded into one note, because the host running the server probably
-has no IPv6 route. The whole call stops after 60 seconds; delegations not
-checked by then are listed in `notes` and `truncated` is true.
+delegation's own servers. If no IPv6 nameserver address answers a probe during
+the call, IPv6 failures are folded into one note, because the host running the
+server probably has no IPv6 route. Up to four delegations are checked at a time.
+The whole call, including the parent lookup, stops after 60 seconds:
+delegations not checked by then are listed in `notes` and `truncated` is true.
+If the budget runs out before the delegations are even collected (an
+unreachable parent zone), the call fails and says so.
 
 ## Admin tools (only when `VINYLDNS_MCP_ENABLE_ADMIN=true`)
 
