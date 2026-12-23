@@ -829,3 +829,62 @@ async fn restricted_policy_reports_refused_delegation_probes() {
     );
     assert_eq!(ns1.query_count(), 0, "no packet may be sent");
 }
+
+#[tokio::test]
+async fn restricted_policy_treats_overrides_as_caller_targets() {
+    // A private address is fine for a discovered nameserver but not for one
+    // the caller names: it must be refused, not probed (and then unreachable).
+    let zone = "example.test.";
+    let api = MockServer::start().await;
+    mock_zone(
+        &api,
+        ZONE_ID,
+        zone,
+        vec![rs("n1", zone, "NS", 300, json!([{ "nsdname": "ns1.example.test." }]))],
+    )
+    .await;
+    let client = restricted_client(&api, true, &[]).await;
+    let out = json_of(
+        &call(
+            &client,
+            "check_delegations",
+            json!({ "zone_id": zone, "nameserver_addresses": { "ns1.example.test.": ["10.255.255.1"] } }),
+        )
+        .await,
+    );
+    let issues = issues_of(&out["delegations"][0]);
+    assert!(
+        issues.contains(&("refused_by_policy".into(), "ns1.example.test.".into())),
+        "{out:#}"
+    );
+}
+
+#[tokio::test]
+async fn restricted_policy_refuses_planted_glue() {
+    // VinylDNS glue for an in-zone nameserver points at loopback. The glue is
+    // a discovered address, and loopback is always denied.
+    let zone = "example.test.";
+    let api = MockServer::start().await;
+    mock_zone(
+        &api,
+        ZONE_ID,
+        zone,
+        vec![
+            rs("n1", "deep", "NS", 300, json!([{ "nsdname": "ns.deep.example.test." }])),
+            rs("g1", "ns.deep", "A", 300, json!([{ "address": "127.0.0.1" }])),
+        ],
+    )
+    .await;
+    let client = restricted_client(&api, false, &[]).await;
+    let out = json_of(&call(&client, "check_delegations", json!({ "zone_id": zone })).await);
+    let deep = out["delegations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["name"] == "deep.example.test.")
+        .unwrap_or_else(|| panic!("no deep delegation: {out:#}"));
+    assert!(
+        issues_of(deep).contains(&("refused_by_policy".into(), "ns.deep.example.test.".into())),
+        "{out:#}"
+    );
+}

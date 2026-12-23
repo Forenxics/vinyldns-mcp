@@ -24,7 +24,7 @@ pub const MAX_PENDING: usize = 100;
 
 /// Who a plan belongs to. The whole value is compared: a plan made in one
 /// session cannot be used from another session of the same user.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Owner {
     pub principal: PrincipalId,
     /// The transport session the plan was made in, where there is one.
@@ -38,6 +38,16 @@ impl Owner {
             principal: PrincipalId::Local,
             session: None,
         }
+    }
+}
+
+impl std::fmt::Debug for Owner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Session IDs are bearer values: never print them.
+        f.debug_struct("Owner")
+            .field("principal", &self.principal)
+            .field("session", &self.session.as_ref().map(|_| "<redacted>"))
+            .finish()
     }
 }
 
@@ -424,6 +434,13 @@ mod tests {
             store.insert(&c, approved(), "x".into(), json!({})).unwrap_err(),
             PendingError::Full(3)
         );
+    }
+
+    #[test]
+    fn owner_debug_does_not_print_the_session_id() {
+        let shown = format!("{:?}", user(1, Some("secret-session-id")));
+        assert!(!shown.contains("secret-session-id"), "{shown}");
+        assert!(shown.contains("<redacted>"), "{shown}");
     }
 
     #[test]

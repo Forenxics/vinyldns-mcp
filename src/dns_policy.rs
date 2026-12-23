@@ -14,7 +14,9 @@
 //! - an explicit `allowed_nets` entry admits its range and port, even inside
 //!   the always-deny set (e.g. `127.0.0.1/32:19001` for a local test server);
 //! - otherwise loopback, unspecified, link-local, cloud metadata, multicast,
-//!   broadcast and the server's own addresses are always refused;
+//!   reserved and the server's own addresses are always refused. Only a rule
+//!   that lies inside such a range re-allows it: `127.0.0.1/32:19001` does,
+//!   `0.0.0.0/0` or `10.0.0.0/8` (covering a local 10.x address) do not;
 //! - only port 53 is allowed;
 //! - caller-supplied targets are off unless enabled, and never reach private
 //!   ranges (RFC 1918, CGNAT, ULA) unless an `allowed_nets` entry covers them;
@@ -80,7 +82,10 @@ pub struct NetRule {
 
 impl NetRule {
     /// Parses `cidr`, `cidr:port`, or for IPv6 `[cidr]:port`. A bare address
-    /// is a single-host range.
+    /// is a single-host range. An IPv6 rule with a port must be bracketed:
+    /// `2001:db8::1:53` is the address `2001:db8::1:53`, port 53. Host bits
+    /// set below the prefix (`10.0.0.1/8`) are rejected as a likely typo.
+    /// IPv4-mapped and NAT64 rules are converted to the IPv4 range they carry.
     pub fn parse(spec: &str) -> Result<Self, String> {
         let spec = spec.trim();
         let bad = || format!("'{spec}' is not a CIDR range (cidr, cidr:port, or [ipv6-cidr]:port)");
@@ -104,17 +109,40 @@ impl NetRule {
             Some((a, p)) => (a, Some(p.parse::<u8>().map_err(|_| bad())?)),
             None => (net, None),
         };
-        let network: IpAddr = addr.parse().map_err(|_| bad())?;
-        let max = if network.is_ipv4() { 32 } else { 128 };
+        let written: IpAddr = addr.parse().map_err(|_| bad())?;
+        let max = if written.is_ipv4() { 32 } else { 128 };
         let prefix = prefix.unwrap_or(max);
         if prefix > max {
             return Err(bad());
         }
-        Ok(Self {
-            network: normalize(network),
-            prefix,
-            port,
-        })
+        if mask_net(written, prefix) != written {
+            return Err(format!("'{spec}' has host bits set below the /{prefix} prefix"));
+        }
+        let network = normalize(written);
+        // A mapped or NAT64 range becomes the IPv4 range it carries: the
+        // embedded address is the last 32 of the 128 bits.
+        let prefix = if network.is_ipv4() && written.is_ipv6() {
+            prefix
+                .checked_sub(96)
+                .ok_or_else(|| format!("'{spec}': an IPv4-mapped or NAT64 range needs a prefix of at least /96"))?
+        } else {
+            prefix
+        };
+        Ok(Self { network, prefix, port })
+    }
+
+    /// Whether this rule may re-allow the denied address `ip`: it lies inside
+    /// the always-denied range holding `ip`, or it is exactly `ip` when `ip`
+    /// is one of the server's own addresses.
+    fn reopens(&self, ip: IpAddr, local: &[IpAddr]) -> bool {
+        if local.iter().any(|l| normalize(*l) == ip) {
+            let host = if ip.is_ipv4() { 32 } else { 128 };
+            return self.prefix == host && self.network == ip;
+        }
+        match (deny_prefix(self.network), deny_prefix(ip)) {
+            (Some(rule_range), Some(_)) => self.prefix >= rule_range,
+            _ => false,
+        }
     }
 
     fn matches(&self, ip: IpAddr, port: u16) -> bool {
@@ -161,10 +189,11 @@ pub fn local_addresses() -> Vec<IpAddr> {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+/// There is deliberately no `Default`: a shared server must choose
+/// `Restricted`, and only stdio opts in to `Unrestricted`.
+#[derive(Debug, Clone)]
 pub enum AddressPolicy {
     /// Everything is admitted (stdio).
-    #[default]
     Unrestricted,
     /// The shared-server rules described in the module documentation.
     Restricted(Restricted),
@@ -187,16 +216,25 @@ impl AddressPolicy {
         }
         let ip = normalize(addr.ip());
         let port = addr.port();
-        if rules.allowed_nets.iter().any(|r| r.matches(ip, port)) {
+        let denied = always_denied(ip) || rules.local.iter().any(|l| normalize(*l) == ip);
+        let mut matching = rules.allowed_nets.iter().filter(|r| r.matches(ip, port));
+        // A broad rule widens private and public space but never re-opens a
+        // denied address; only a rule inside the denied range does.
+        let allowed = if denied {
+            matching.any(|r| r.reopens(ip, &rules.local))
+        } else {
+            matching.next().is_some()
+        };
+        if allowed {
             return Ok(Target(addr));
+        }
+        if denied {
+            return Err(Refused(format!(
+                "{addr} is a local, loopback, link-local, metadata, multicast or reserved address"
+            )));
         }
         if !rules.allowed_nets.is_empty() {
             return Err(Refused(format!("{addr} is outside the server's allowed networks")));
-        }
-        if always_denied(ip) || rules.local.iter().any(|l| normalize(*l) == ip) {
-            return Err(Refused(format!(
-                "{addr} is a local, loopback, link-local, metadata or multicast address"
-            )));
         }
         if port != 53 {
             return Err(Refused(format!("{addr}: only port 53 is allowed")));
@@ -245,7 +283,27 @@ fn normalize(ip: IpAddr) -> IpAddr {
     }
 }
 
+/// `ip` with the bits below `prefix` cleared (`prefix` within the family).
+fn mask_net(ip: IpAddr, prefix: u8) -> IpAddr {
+    match ip {
+        IpAddr::V4(a) => {
+            let mask = u32::MAX.checked_shl(32 - u32::from(prefix)).unwrap_or(0);
+            IpAddr::V4(Ipv4Addr::from(u32::from(a) & mask))
+        }
+        IpAddr::V6(a) => {
+            let mask = u128::MAX.checked_shl(128 - u32::from(prefix)).unwrap_or(0);
+            IpAddr::V6(Ipv6Addr::from(u128::from(a) & mask))
+        }
+    }
+}
+
+/// Whether `ip` is inside `network/prefix`. A prefix longer than the family
+/// allows never matches, instead of overflowing.
 fn in_net(ip: IpAddr, network: IpAddr, prefix: u8) -> bool {
+    let max = if network.is_ipv4() { 32 } else { 128 };
+    if prefix > max {
+        return false;
+    }
     match (ip, network) {
         (IpAddr::V4(a), IpAddr::V4(n)) => {
             let mask = u32::MAX.checked_shl(32 - u32::from(prefix)).unwrap_or(0);
@@ -267,22 +325,52 @@ fn v6(s: [u16; 8]) -> IpAddr {
     IpAddr::V6(Ipv6Addr::new(s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]))
 }
 
-/// Loopback, unspecified, link-local, cloud metadata, multicast, broadcast.
+/// Always-denied ranges, as IPv6 (IPv4 ranges are written IPv4-mapped):
+/// loopback, unspecified, link-local, cloud metadata (AWS, GCP, Azure,
+/// Alibaba), multicast, reserved and broadcast; and IPv6 forms that embed or
+/// translate IPv4 in ways `normalize` does not unwrap (IPv4-compatible, SIIT,
+/// local-use NAT64), plus deprecated site-local. 6to4 is handled separately.
+const DENY: [([u16; 8], u8); 14] = [
+    ([0, 0, 0, 0, 0, 0xffff, 0x7f00, 0], 96 + 8),   // 127.0.0.0/8
+    ([0, 0, 0, 0, 0, 0xffff, 0, 0], 96 + 8),        // 0.0.0.0/8
+    ([0, 0, 0, 0, 0, 0xffff, 0xa9fe, 0], 96 + 16),  // 169.254.0.0/16
+    ([0, 0, 0, 0, 0, 0xffff, 0x6464, 0x64c8], 128), // 100.100.100.200 (Alibaba metadata)
+    ([0, 0, 0, 0, 0, 0xffff, 0xa83f, 0x8110], 128), // 168.63.129.16 (Azure platform)
+    ([0, 0, 0, 0, 0, 0xffff, 0xe000, 0], 96 + 4),   // 224.0.0.0/4 multicast
+    ([0, 0, 0, 0, 0, 0xffff, 0xf000, 0], 96 + 4),   // 240.0.0.0/4 reserved, broadcast
+    ([0; 8], 96),                                   // ::/96: ::, ::1, IPv4-compatible
+    ([0, 0, 0, 0, 0xffff, 0, 0, 0], 96),            // ::ffff:0:0:0/96 (SIIT)
+    ([0x64, 0xff9b, 1, 0, 0, 0, 0, 0], 48),         // 64:ff9b:1::/48 local-use NAT64
+    ([0xfe80, 0, 0, 0, 0, 0, 0, 0], 10),            // link-local
+    ([0xfec0, 0, 0, 0, 0, 0, 0, 0], 10),            // site-local (deprecated)
+    ([0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254], 128),   // AWS metadata
+    ([0xff00, 0, 0, 0, 0, 0, 0, 0], 8),             // multicast
+];
+
+/// The prefix length (in `ip`'s own family) of the always-denied range
+/// holding `ip`, if any.
+fn deny_prefix(ip: IpAddr) -> Option<u8> {
+    let ip = normalize(ip);
+    // 6to4 (2002:AABB:CCDD::/48) carries an IPv4 address: denied if that is.
+    if let IpAddr::V6(addr) = ip
+        && addr.segments()[0] == 0x2002
+    {
+        let s = addr.segments();
+        let [a, b] = s[1].to_be_bytes();
+        let [c, d] = s[2].to_be_bytes();
+        return deny_prefix(v4(a, b, c, d)).map(|p| p + 16);
+    }
+    let as_v6 = match ip {
+        IpAddr::V4(a) => IpAddr::V6(a.to_ipv6_mapped()),
+        other => other,
+    };
+    DENY.iter()
+        .find(|(n, p)| in_net(as_v6, v6(*n), *p))
+        .map(|(_, p)| if ip.is_ipv4() { p - 96 } else { *p })
+}
+
 fn always_denied(ip: IpAddr) -> bool {
-    let nets: [(IpAddr, u8); 11] = [
-        (v4(127, 0, 0, 0), 8),
-        (v4(0, 0, 0, 0), 8),
-        (v4(169, 254, 0, 0), 16),
-        (v4(100, 100, 100, 200), 32),
-        (v4(224, 0, 0, 0), 4),
-        (v4(255, 255, 255, 255), 32),
-        (v6([0, 0, 0, 0, 0, 0, 0, 1]), 128),
-        (v6([0; 8]), 128),
-        (v6([0xfe80, 0, 0, 0, 0, 0, 0, 0]), 10),
-        (v6([0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254]), 128),
-        (v6([0xff00, 0, 0, 0, 0, 0, 0, 0]), 8),
-    ];
-    nets.iter().any(|(n, p)| in_net(ip, *n, *p))
+    deny_prefix(ip).is_some()
 }
 
 /// RFC 1918, CGNAT (RFC 6598) and unique local IPv6 (RFC 4193).
@@ -451,11 +539,84 @@ mod tests {
     #[test]
     fn the_servers_own_addresses_are_denied() {
         let bind: IpAddr = "198.51.100.77".parse().unwrap();
-        let p = AddressPolicy::Restricted(Restricted::for_server(true, Vec::new(), Some(bind)));
-        assert!(p.admit(sa("198.51.100.77:53"), Origin::Discovered).is_err());
-        if let Some(ip) = local_addresses().into_iter().find(|ip| !ip.is_loopback()) {
-            assert!(p.admit(SocketAddr::new(ip, 53), Origin::Discovered).is_err(), "{ip}");
+        let r = Restricted::for_server(true, Vec::new(), Some(bind));
+        // Every interface address is in the list, not only ones always-deny covers.
+        for ip in local_addresses() {
+            assert!(r.local.contains(&ip), "{ip}");
         }
+        let p = AddressPolicy::Restricted(r);
+        assert!(p.admit(sa("198.51.100.77:53"), Origin::Discovered).is_err());
+    }
+
+    #[test]
+    fn mapped_and_nat64_rules_become_ipv4_ranges() {
+        let r = NetRule::parse("[::ffff:10.0.0.0/104]:53").unwrap();
+        assert_eq!(r, NetRule::parse("10.0.0.0/8").unwrap());
+        let host = NetRule::parse("::ffff:10.0.0.1").unwrap();
+        assert_eq!(host, NetRule::parse("10.0.0.1/32").unwrap());
+        assert_eq!(
+            NetRule::parse("64:ff9b::/96").unwrap(),
+            NetRule::parse("0.0.0.0/0").unwrap()
+        );
+        assert!(NetRule::parse("::ffff:0:0/95").is_err());
+        // A mapped host rule allows only that host (this used to overflow).
+        let p = restricted(true, &["::ffff:198.51.100.1"]);
+        assert!(p.admit(sa("198.51.100.1:53"), Origin::Caller).is_ok());
+        assert!(p.admit(sa("198.51.100.2:53"), Origin::Caller).is_err());
+        assert!(p.admit(sa("8.8.8.8:53"), Origin::Caller).is_err());
+    }
+
+    #[test]
+    fn broad_rules_do_not_reopen_denied_addresses() {
+        let p = restricted(
+            true,
+            &["0.0.0.0/0", "::/0", "100.64.0.0/10", "fd00::/8", "192.0.2.0/24"],
+        );
+        for a in [
+            "127.0.0.1:53",
+            "169.254.169.254:53",
+            "100.100.100.200:53",
+            "[fd00:ec2::254]:53",
+            "[::1]:53",
+            "192.0.2.10:53", // the server's own address
+        ] {
+            assert!(p.admit(sa(a), Origin::Discovered).is_err(), "{a}");
+        }
+        assert!(p.admit(sa("100.64.1.1:53"), Origin::Caller).is_ok());
+        assert!(p.admit(sa("192.0.2.11:53"), Origin::Caller).is_ok());
+        // An exact host rule re-allows one of the server's own addresses.
+        let p = restricted(true, &["192.0.2.10/32"]);
+        assert!(p.admit(sa("192.0.2.10:53"), Origin::Discovered).is_ok());
+    }
+
+    #[test]
+    fn embedded_and_reserved_ipv4_forms_are_denied() {
+        let p = restricted(true, &[]);
+        for a in [
+            "[::127.0.0.1]:53",
+            "[::ffff:0:7f00:1]:53",
+            "[64:ff9b:1::7f00:1]:53",
+            "[2002:7f00:1::]:53",
+            "[2002:a9fe:a9fe::1]:53",
+            "[fec0::1]:53",
+            "240.0.0.1:53",
+            "168.63.129.16:53",
+        ] {
+            assert!(p.admit(sa(a), Origin::Discovered).is_err(), "{a}");
+        }
+        // 6to4 of a public address is an ordinary address.
+        assert!(p.admit(sa("[2002:c633:6401::1]:53"), Origin::Discovered).is_ok());
+    }
+
+    #[test]
+    fn rules_with_host_bits_are_rejected() {
+        assert!(NetRule::parse("10.0.0.1/8").is_err());
+        assert!(NetRule::parse("2001:db8::1/32").is_err());
+        // Unbracketed IPv6 never takes a port: this is one address, port 53.
+        assert_eq!(
+            NetRule::parse("2001:db8::1:53").unwrap(),
+            NetRule::parse("[2001:db8::1:53/128]:53").unwrap()
+        );
     }
 
     #[test]

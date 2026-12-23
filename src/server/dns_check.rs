@@ -448,11 +448,12 @@ impl VinylDnsServer {
             .clamp(1, MAX_DELEGATIONS);
         let requested = p.nameserver_addresses.unwrap_or_default();
         // Caller-supplied addresses: refused or capped before anything is sent.
-        if let Err(e) = self
-            .dns_policy
-            .check_caller_count(requested.values().map(Vec::len).sum())
-        {
-            return tool_error(e.to_string());
+        // Both the host entries and their addresses count against the cap.
+        let addresses: usize = requested.values().map(Vec::len).sum();
+        for count in [requested.len(), addresses] {
+            if let Err(e) = self.dns_policy.check_caller_count(count) {
+                return tool_error(e.to_string());
+            }
         }
         let mut overrides = std::collections::HashMap::new();
         for (host, specs) in requested {

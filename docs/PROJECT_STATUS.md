@@ -4,41 +4,9 @@ _Updated at the end of every working session._
 
 ## Current state: v0.3.0 released (2026-12-23); v0.4.0 in progress: HTTP transport (task 22), PR 1 (22a + 22b) in testing
 
-**Last session: 2026-12-22 to 2026-12-23 (session 10: tracking update, task 22 design, v0.3.0 release)**
+**Last session: 2026-12-23 (session 11: tasks 22a and 22b, v0.4.0 PR 1)**
 
 ### Done this session
-- PR #16 merged (tracking for tasks 32 and 33). Its first CI run caught an environment-dependent
-  assertion in `scripts/smoke_test_fwdrev.py`: an unmapped nameserver named `172.17.42.1.` is
-  `no_address` or `unreachable` depending on the resolver. The test now accepts either.
-- Task 22 designed by an adversarial team, at the owner's request:
-  - round 1: Architect A (each client sends its own VinylDNS keys), Architect B (OAuth 2.1 with
-    a server-side key vault) and an independent red-team threat model;
-  - round 2: the red team attacked both; verdict for A with 8 required changes;
-  - round 3: rebuttals. A accepted all 8 and modified two with evidence (private nameservers
-    stay reachable for discovered NS and glue; key length 8-128 because of `okAccessKey`).
-    B accepted all 12 findings, conceded, and listed 7 seams A must leave for OAuth;
-  - round 4: the red team's final ruling accepted A with 5 more MUSTs, all folded in.
-- Main findings that shaped the design: VinylDNS 0.20.2 has only per-user HMAC key auth (no
-  impersonation), so OAuth would need a vault of every user's keys; today's plan store is not
-  owned by anyone (harmless on stdio, a cross-user confirm on a shared server); the DNS check
-  tools can be aimed at any address (via `nameservers`, `nameserver_addresses`, NS and glue);
-  rmcp's server side has no OAuth support and no session cap.
-- Owner decisions: in-process TLS required for non-loopback binds; caller DNS targets off by
-  default over HTTP; stdio follow-ups as new tasks 54 and 55; OAuth as task 56; release tasks
-  26-33 as v0.3.0 now and move task 22 to v0.4.0.
-- Design committed as `docs/design/http-transport/` (final design plus the full review record).
-- v0.3.0 prepared (version, dated changelog, README status, tracking) and merged as PR #17
-  with all 7 CI checks green.
-- v0.3.0 released on 2026-12-23 from `d6f9e8b`: 5 binaries and `SHA256SUMS.txt`; the Linux
-  x86_64 archive was downloaded, its checksum verified and `--version` checked.
-  - This session cannot start workflows or push tags (both HTTP 403), so the owner starts
-    releases.
-  - The first run failed before publishing: GitHub had no macOS runner for 15 minutes, and
-    nothing was published. The owner re-ran the failed jobs, and attempt 2 passed.
-  - A macOS build on the owner's NoMac Mac was tried and abandoned: this sandbox cannot
-    reach `nomac.app` to upload the source, and the private repository needs a token to
-    clone. Cost $0.41. CI had already passed on macOS (Apple silicon) for the same tree.
-  - Proposed task 58: let releases publish without waiting for macOS runners.
 - Tasks 22a and 22b implemented on `feat/22a-22b-owner-and-dns-policy` (v0.4.0 PR 1), with
   no stdio behaviour change:
   - 22a: plans carry an `Owner` (`PrincipalId` + session); non-owners get the same "not found"
@@ -53,10 +21,24 @@ _Updated at the end of every working session._
     capped at 10, `cidr[:port]` allow rules that switch on strict mode, local interfaces
     denied (new dependency `if-addrs` 0.16, MIT/BSD, MSRV and `cargo deny` OK). Refusals are
     `refused_by_policy` with no packet sent. stdio uses `Unrestricted`.
-  - Checks: fmt, clippy `-D warnings`, 169 tests (new: 13 policy, 3 store, 2 client unit;
-    2 isolation and 5 policy end-to-end, which prove no packet is sent), `cargo +1.89 check`,
-    `cargo deny` (only the existing `windows-link` duplicate warning), and all 5 live smoke
-    suites against the quickstart.
+  - Twin review: 1 blocking and 5 should-fix findings, all verified and fixed:
+    - an IPv4-mapped or NAT64 allow rule overflowed (debug panic, release allowed all IPv4);
+      such rules now become the IPv4 range they carry, and `in_net` cannot overflow;
+    - a broad allow rule (`0.0.0.0/0`, `10.0.0.0/8`) re-opened denied and local addresses;
+      now only a rule inside the denied range does;
+    - HMAC states were not wiped: `zeroize` features on `hmac` and `sha2`;
+    - the CHANGELOG overstated the stdio effect of zeroizing; reworded;
+    - `AddressPolicy` had a `Default` of `Unrestricted` (fails open); removed;
+    - tests for caller-vs-discovered origin and planted glue added.
+    Nits taken: more deny ranges (IPv4-compatible, SIIT, local NAT64, 6to4 of denied
+    addresses, site-local, 240/4, Azure 168.63.129.16), host bits rejected in rules,
+    `Owner` Debug redacts the session ID, override host entries count against the cap,
+    stronger local-address test. Open for the owner: plan cap per session or per user.
+    Left for 22f: one documented shape for `refused_by_policy` across tools.
+  - Checks: fmt, clippy `-D warnings`, 176 tests (new: 17 policy, 4 store, 2 client unit;
+    2 isolation and 7 policy end-to-end, which prove no packet is sent or that the refusal
+    came from the policy), `cargo +1.89 check`, `cargo deny` (only the existing
+    `windows-link` duplicate warning), and all 5 live smoke suites against the quickstart.
 
 ### Earlier (session 9: forward/reverse and delegation checks, tasks 32 and 33)
 - PR #14 merged (tracking update) at the owner's request, after GitHub cancelled its macOS job
@@ -214,6 +196,40 @@ _Updated at the end of every working session._
   elicitation; tested with unit, end-to-end and live tests; published to the
   private repository `Forenxics/vinyldns-mcp`.
 
+
+### Earlier (session 10: tracking update, task 22 design, v0.3.0 release)
+- PR #16 merged (tracking for tasks 32 and 33). Its first CI run caught an environment-dependent
+  assertion in `scripts/smoke_test_fwdrev.py`: an unmapped nameserver named `172.17.42.1.` is
+  `no_address` or `unreachable` depending on the resolver. The test now accepts either.
+- Task 22 designed by an adversarial team, at the owner's request:
+  - round 1: Architect A (each client sends its own VinylDNS keys), Architect B (OAuth 2.1 with
+    a server-side key vault) and an independent red-team threat model;
+  - round 2: the red team attacked both; verdict for A with 8 required changes;
+  - round 3: rebuttals. A accepted all 8 and modified two with evidence (private nameservers
+    stay reachable for discovered NS and glue; key length 8-128 because of `okAccessKey`).
+    B accepted all 12 findings, conceded, and listed 7 seams A must leave for OAuth;
+  - round 4: the red team's final ruling accepted A with 5 more MUSTs, all folded in.
+- Main findings that shaped the design: VinylDNS 0.20.2 has only per-user HMAC key auth (no
+  impersonation), so OAuth would need a vault of every user's keys; today's plan store is not
+  owned by anyone (harmless on stdio, a cross-user confirm on a shared server); the DNS check
+  tools can be aimed at any address (via `nameservers`, `nameserver_addresses`, NS and glue);
+  rmcp's server side has no OAuth support and no session cap.
+- Owner decisions: in-process TLS required for non-loopback binds; caller DNS targets off by
+  default over HTTP; stdio follow-ups as new tasks 54 and 55; OAuth as task 56; release tasks
+  26-33 as v0.3.0 now and move task 22 to v0.4.0.
+- Design committed as `docs/design/http-transport/` (final design plus the full review record).
+- v0.3.0 prepared (version, dated changelog, README status, tracking) and merged as PR #17
+  with all 7 CI checks green.
+- v0.3.0 released on 2026-12-23 from `d6f9e8b`: 5 binaries and `SHA256SUMS.txt`; the Linux
+  x86_64 archive was downloaded, its checksum verified and `--version` checked.
+  - This session cannot start workflows or push tags (both HTTP 403), so the owner starts
+    releases.
+  - The first run failed before publishing: GitHub had no macOS runner for 15 minutes, and
+    nothing was published. The owner re-ran the failed jobs, and attempt 2 passed.
+  - A macOS build on the owner's NoMac Mac was tried and abandoned: this sandbox cannot
+    reach `nomac.app` to upload the source, and the private repository needs a token to
+    clone. Cost $0.41. CI had already passed on macOS (Apple silicon) for the same tree.
+  - Proposed task 58: let releases publish without waiting for macOS runners.
 ### Next steps
 1. Owner: create tag `v0.1.0` on commit `b88d355` (task 16c), so the changelog's 0.1.0 link works.
 2. Try the released binary in Claude Code or Claude Desktop with a real user (task 17).
