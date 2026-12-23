@@ -2,9 +2,9 @@
 
 _Updated at the end of every working session._
 
-## Current state: v0.3.0 prepared for release (tasks 26-33 and 52); task 22 designed for v0.4.0
+## Current state: v0.3.0 released (2026-12-23); v0.4.0 next: HTTP transport (task 22, design approved)
 
-**Last session: 2026-12-22 (session 10: tracking update, task 22 design, v0.3.0 release preparation)**
+**Last session: 2026-12-22 to 2026-12-23 (session 10: tracking update, task 22 design, v0.3.0 release)**
 
 ### Done this session
 - PR #16 merged (tracking for tasks 32 and 33). Its first CI run caught an environment-dependent
@@ -27,7 +27,18 @@ _Updated at the end of every working session._
   default over HTTP; stdio follow-ups as new tasks 54 and 55; OAuth as task 56; release tasks
   26-33 as v0.3.0 now and move task 22 to v0.4.0.
 - Design committed as `docs/design/http-transport/` (final design plus the full review record).
-- v0.3.0 prepared: version 0.3.0, dated changelog section, README status, tracking (task 57).
+- v0.3.0 prepared (version, dated changelog, README status, tracking) and merged as PR #17
+  with all 7 CI checks green.
+- v0.3.0 released on 2026-12-23 from `d6f9e8b`: 5 binaries and `SHA256SUMS.txt`; the Linux
+  x86_64 archive was downloaded, its checksum verified and `--version` checked.
+  - This session cannot start workflows or push tags (both HTTP 403), so the owner starts
+    releases.
+  - The first run failed before publishing: GitHub had no macOS runner for 15 minutes, and
+    nothing was published. The owner re-ran the failed jobs, and attempt 2 passed.
+  - A macOS build on the owner's NoMac Mac was tried and abandoned: this sandbox cannot
+    reach `nomac.app` to upload the source, and the private repository needs a token to
+    clone. Cost $0.41. CI had already passed on macOS (Apple silicon) for the same tree.
+  - Proposed task 58: let releases publish without waiting for macOS runners.
 
 ### Earlier (session 9: forward/reverse and delegation checks, tasks 32 and 33)
 - PR #14 merged (tracking update) at the owner's request, after GitHub cancelled its macOS job
@@ -188,9 +199,7 @@ _Updated at the end of every working session._
 ### Next steps
 1. Owner: create tag `v0.1.0` on commit `b88d355` (task 16c), so the changelog's 0.1.0 link works.
 2. Try the released binary in Claude Code or Claude Desktop with a real user (task 17).
-3. Release v0.3.0 (task 57): merge the release PR, then run **Actions → Release → Run
-   workflow** on `main` with `v0.3.0` (see `docs/RELEASING.md`).
-4. v0.4.0: HTTP transport (task 22) from the approved design, in two PRs: 22a + 22b
+3. v0.4.0: HTTP transport (task 22) from the approved design, in two PRs: 22a + 22b
    (refactor and DNS address policy, stdio unchanged), then 22c-22f (the feature, tests, docs).
    Each gets the twin review. Then the stdio follow-ups (54, 55); task 53 when clients support it.
 

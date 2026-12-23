@@ -24,7 +24,8 @@ When a task finishes, its stage is set to **Completed** and the date is recorded
 | 2026-12-18 | Tasks 30 and 31 (CI smoke tests, `cargo deny`, Dependabot) merged as PR #12 after a JDK cgroup v2 workaround for the CI quickstart; `chrono` dropped (task 52); task 53 proposed |
 | 2026-12-22 | Tasks 32 and 33 (`check_forward_reverse`, `check_delegations`) designed with the owner, twin-reviewed (design and implementation), tested live and merged as PR #15 with all 7 CI checks green; classless zone names fixed |
 | 2026-12-22 | Task 22 design (HTTP transport) produced by an adversarial team: two competing designs (per-user keys, OAuth), an independent threat model, an attack round, rebuttals and a final ruling. Per-user keys chosen; OAuth deferred. Approved by the owner, with in-process TLS and caller DNS targets off by default |
-| 2026-12-22 | Owner decision: release tasks 26-33 as **v0.3.0** now; task 22 moves to v0.4.0. v0.3.0 release prepared |
+| 2026-12-22 | Owner decision: release tasks 26-33 as **v0.3.0** now; task 22 moves to v0.4.0. v0.3.0 release prepared (PR #17, merged with all 7 CI checks green) |
+| 2026-12-23 | **v0.3.0 released**: 5 prebuilt binaries and `SHA256SUMS.txt`, tag on `d6f9e8b`. The first release run failed before publishing because GitHub had no macOS runner (nothing was published); the owner re-ran the failed jobs and the second attempt passed |
 
 ## Tasks
 
@@ -100,4 +101,5 @@ When a task finishes, its stage is set to **Completed** and the date is recorded
 | 54 | stdio hardening: the VinylDNS client follows no redirects, and a plain `http://` API URL to a remote host is refused unless explicitly allowed, instead of only a warning (task 22 review, finding A-4) | Waiting (owner: add as a task, 2026-12-22) | |
 | 55 | stdio: optional DNS outbound address policy (the task 22b policy, opt-in for stdio) | Waiting (owner: add as a task, 2026-12-22) | |
 | 56 | OAuth mode for the HTTP transport (design B: OAuth 2.1 resource server and self-enrolment key vault), built on task 22's seams, with the review's conditions | Waiting (after task 22; release not set) | |
-| 57 | Release v0.3.0 (tasks 26-33, 52) | In progress (prepared 2026-12-22; waiting for the release PR and the release workflow) | |
+| 57 | Release v0.3.0 (tasks 26-33, 52) | Completed | 2026-12-23 |
+| 58 | Optional: release workflow resilience: publish the Linux and Windows builds when macOS runners are unavailable, and add the macOS archives later (the workflow can already upload to an existing release) | Waiting (proposed 2026-12-23, after macOS runner shortages on PR #14 and the v0.3.0 release) | |
