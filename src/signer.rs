@@ -19,6 +19,7 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_perc
 use sha2::{Digest, Sha256};
 use std::time::{SystemTime, UNIX_EPOCH};
 use url::Url;
+use zeroize::Zeroizing;
 
 const ALGORITHM: &str = "AWS4-HMAC-SHA256";
 const SIGNED_HEADERS: &str = "host;x-amz-date";
@@ -42,10 +43,13 @@ pub struct SignedHeaders {
 }
 
 /// Signs requests with a VinylDNS access key and secret key.
+///
+/// The secret key, and the signing keys derived from it, are wiped from
+/// memory when dropped.
 #[derive(Clone)]
 pub struct Signer {
     access_key: String,
-    secret_key: String,
+    secret_key: Zeroizing<String>,
     region: String,
     service: String,
 }
@@ -70,10 +74,15 @@ impl Signer {
     ) -> Self {
         Self {
             access_key: access_key.into(),
-            secret_key: secret_key.into(),
+            secret_key: Zeroizing::new(secret_key.into()),
             region: region.into(),
             service: service.into(),
         }
+    }
+
+    /// The access key, which is not secret.
+    pub fn access_key(&self) -> &str {
+        &self.access_key
     }
 
     /// Produces the `Authorization` and `X-Amz-Date` headers for a request.
@@ -85,9 +94,9 @@ impl Signer {
         let canonical = canonical_request(method, url, &amz_date, body);
         let string_to_sign = format!("{ALGORITHM}\n{amz_date}\n{scope}\n{}", sha256_hex(canonical.as_bytes()));
 
-        let mut key = format!("AWS4{}", self.secret_key).into_bytes();
+        let mut key = Zeroizing::new(format!("AWS4{}", self.secret_key.as_str()).into_bytes());
         for part in scope.split('/') {
-            key = hmac_sha256(&key, part.as_bytes());
+            key = Zeroizing::new(hmac_sha256(&key, part.as_bytes()));
         }
         let signature = hex::encode(hmac_sha256(&key, string_to_sign.as_bytes()));
 

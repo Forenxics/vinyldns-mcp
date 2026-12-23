@@ -6,6 +6,7 @@
 pub mod client;
 pub mod config;
 pub mod dns;
+pub mod dns_policy;
 pub mod pending;
 pub mod policy;
 pub mod server;

@@ -7,6 +7,7 @@ mod common;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
 use common::*;
 use hickory_proto::op::{Message, MessageType, OpCode, ResponseCode};
@@ -15,7 +16,10 @@ use hickory_proto::rr::{Name, RData, Record, RecordType};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
+use vinyldns_mcp::client::VinylDnsClient;
 use vinyldns_mcp::config::ConfirmationMode;
+use vinyldns_mcp::dns_policy::{AddressPolicy, NetRule, Restricted};
+use vinyldns_mcp::server::VinylDnsServer;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{method, path},
@@ -27,6 +31,8 @@ type Zone = HashMap<(String, RecordType), Vec<Record>>;
 /// UDP answer, so the client must retry over TCP.
 struct FakeDns {
     addr: SocketAddr,
+    /// Queries received (UDP and TCP).
+    queries: Arc<AtomicUsize>,
 }
 
 /// How a [`FakeDns`] answers.
@@ -88,17 +94,21 @@ impl FakeDns {
             }
         };
         let addr = udp.local_addr().unwrap();
+        let queries = Arc::new(AtomicUsize::new(0));
 
-        let (z, t) = (zone.clone(), truncate.clone());
+        let (z, t, q) = (zone.clone(), truncate.clone(), queries.clone());
         tokio::spawn(async move {
             let mut buf = vec![0u8; 4096];
             while let Ok((n, peer)) = udp.recv_from(&mut buf).await {
+                q.fetch_add(1, AtomicOrdering::SeqCst);
                 let out = answer(&z, &t, &buf[..n], true, mode);
                 let _ = udp.send_to(&out, peer).await;
             }
         });
+        let q = queries.clone();
         tokio::spawn(async move {
             while let Ok((mut stream, _)) = tcp.accept().await {
+                q.fetch_add(1, AtomicOrdering::SeqCst);
                 let (z, t) = (zone.clone(), truncate.clone());
                 tokio::spawn(async move {
                     let len = stream.read_u16().await.unwrap();
@@ -110,7 +120,11 @@ impl FakeDns {
                 });
             }
         });
-        Self { addr }
+        Self { addr, queries }
+    }
+
+    fn query_count(&self) -> usize {
+        self.queries.load(AtomicOrdering::SeqCst)
     }
 }
 
@@ -694,4 +708,124 @@ async fn delegations_report_unreachable_servers_and_missing_glue() {
         issues_of(deep).contains(&("missing_glue".into(), "ns.deep.example.test.".into())),
         "{out:#}"
     );
+}
+
+// ----- DNS outbound address policy (task 22b) --------------------------------
+
+/// A client of a server using a restricted DNS address policy.
+async fn restricted_client(
+    api: &MockServer,
+    caller_targets: bool,
+    allowed_nets: &[String],
+) -> rmcp::service::RunningService<rmcp::RoleClient, TestClient> {
+    let cfg = config(api, false, ConfirmationMode::Auto);
+    let policy = AddressPolicy::Restricted(Restricted {
+        caller_targets,
+        allowed_nets: allowed_nets.iter().map(|n| NetRule::parse(n).unwrap()).collect(),
+        local: Vec::new(),
+    });
+    let server = VinylDnsServer::new(&cfg, VinylDnsClient::new(&cfg).unwrap())
+        .unwrap()
+        .with_dns_policy(policy);
+    connect_server(server, TestClient { elicit_answer: None }).await
+}
+
+fn www_args(dns: &FakeDns) -> Value {
+    json!({ "zone_id": "11111111-2222-3333-4444-555555555555", "record_set_id": "r1", "nameservers": [dns.addr.to_string()] })
+}
+
+#[tokio::test]
+async fn restricted_policy_refuses_caller_nameservers_when_they_are_off() {
+    let dns = FakeDns::start(vec![a("www.example.com.", 300, "10.0.0.5")], vec![]).await;
+    let api = MockServer::start().await;
+    mock_vinyldns(
+        &api,
+        vec![rs("r1", "www", "A", 300, json!([{ "address": "10.0.0.5" }]))],
+    )
+    .await;
+    let client = restricted_client(&api, false, &[]).await;
+    let out = call(&client, "check_record_set_dns", www_args(&dns)).await;
+    assert_eq!(out.is_error, Some(true));
+    assert!(text(&out).contains("refused_by_policy"), "{}", text(&out));
+    assert_eq!(dns.query_count(), 0, "no packet may be sent");
+}
+
+#[tokio::test]
+async fn restricted_policy_refuses_loopback_caller_nameservers() {
+    let dns = FakeDns::start(vec![a("www.example.com.", 300, "10.0.0.5")], vec![]).await;
+    let api = MockServer::start().await;
+    mock_vinyldns(
+        &api,
+        vec![rs("r1", "www", "A", 300, json!([{ "address": "10.0.0.5" }]))],
+    )
+    .await;
+    let client = restricted_client(&api, true, &[]).await;
+    let out = json_of(&call(&client, "check_record_set_dns", www_args(&dns)).await);
+    assert_eq!(out["nameservers"][0]["status"], "refused_by_policy", "{out:#}");
+    assert_eq!(out["status"], "error");
+    assert_eq!(dns.query_count(), 0, "no packet may be sent");
+}
+
+#[tokio::test]
+async fn restricted_policy_caps_caller_nameservers() {
+    let api = MockServer::start().await;
+    mock_vinyldns(
+        &api,
+        vec![rs("r1", "www", "A", 300, json!([{ "address": "10.0.0.5" }]))],
+    )
+    .await;
+    let client = restricted_client(&api, true, &[]).await;
+    let many: Vec<String> = (1..=11).map(|i| format!("198.51.100.{i}")).collect();
+    let out = call(
+        &client,
+        "check_record_set_dns",
+        json!({ "zone_id": "11111111-2222-3333-4444-555555555555", "record_set_id": "r1", "nameservers": many }),
+    )
+    .await;
+    assert_eq!(out.is_error, Some(true));
+    assert!(text(&out).contains("at most 10"), "{}", text(&out));
+}
+
+#[tokio::test]
+async fn allowed_nets_re_allow_a_local_test_server() {
+    let dns = FakeDns::start(vec![a("www.example.com.", 300, "10.0.0.5")], vec![]).await;
+    let api = MockServer::start().await;
+    mock_vinyldns(
+        &api,
+        vec![rs("r1", "www", "A", 300, json!([{ "address": "10.0.0.5" }]))],
+    )
+    .await;
+    let rule = format!("127.0.0.1/32:{}", dns.addr.port());
+    let client = restricted_client(&api, true, &[rule]).await;
+    let out = json_of(&call(&client, "check_record_set_dns", www_args(&dns)).await);
+    assert_eq!(out["status"], "in_sync", "{out:#}");
+}
+
+#[tokio::test]
+async fn restricted_policy_reports_refused_delegation_probes() {
+    let zone = "example.test.";
+    let ns1 = FakeDns::start(vec![soa(zone, 1), ns(zone, "ns1.example.test.")], vec![]).await;
+    let api = MockServer::start().await;
+    mock_zone(
+        &api,
+        ZONE_ID,
+        zone,
+        vec![rs("n1", zone, "NS", 300, json!([{ "nsdname": "ns1.example.test." }]))],
+    )
+    .await;
+    let args = json!({ "zone_id": zone, "nameserver_addresses": { "ns1.example.test.": [ns1.addr.to_string()] } });
+
+    let off = restricted_client(&api, false, &[]).await;
+    let out = call(&off, "check_delegations", args.clone()).await;
+    assert_eq!(out.is_error, Some(true));
+    assert!(text(&out).contains("refused_by_policy"), "{}", text(&out));
+
+    let on = restricted_client(&api, true, &[]).await;
+    let out = json_of(&call(&on, "check_delegations", args).await);
+    let apex = &out["delegations"][0];
+    assert!(
+        issues_of(apex).contains(&("refused_by_policy".into(), "ns1.example.test.".into())),
+        "{out:#}"
+    );
+    assert_eq!(ns1.query_count(), 0, "no packet may be sent");
 }

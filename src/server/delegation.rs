@@ -3,8 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::{Arc, Mutex};
 
 use futures_util::{StreamExt, stream};
 use hickory_proto::op::ResponseCode;
@@ -15,6 +15,7 @@ use super::VinylDnsServer;
 use super::dns_check::CONCURRENCY;
 use super::lookup::{LookupCache, LookupError, ManagedZone, records, relative_name};
 use crate::dns::{self, QueryError};
+use crate::dns_policy::{AddressPolicy, Origin, Refused, Target};
 
 /// What one nameserver address said about a delegated name.
 #[derive(Debug, Clone, PartialEq)]
@@ -25,6 +26,8 @@ pub(super) enum Probe {
     Lame(String),
     /// No answer: timeout or unreachable.
     Unreachable(String),
+    /// Not queried: the DNS address policy refused the address.
+    Refused(String),
 }
 
 /// Classifies the answer to a non-recursive `SOA` query for `name`.
@@ -104,18 +107,37 @@ pub(super) struct DelegationCtx {
     probes: Mutex<HashMap<(SocketAddr, String), Probe>>,
     /// Addresses to use for nameserver host names, before the system resolver.
     overrides: HashMap<String, Vec<SocketAddr>>,
+    /// Which addresses may be queried.
+    policy: Arc<AddressPolicy>,
     /// Whether any IPv6 nameserver address answered at all during this call.
     pub v6_answered: AtomicBool,
 }
 
 impl DelegationCtx {
-    pub fn new(overrides: HashMap<String, Vec<SocketAddr>>, dns_timeout: std::time::Duration) -> Self {
+    pub fn new(
+        overrides: HashMap<String, Vec<SocketAddr>>,
+        dns_timeout: std::time::Duration,
+        policy: Arc<AddressPolicy>,
+    ) -> Self {
         Self {
             lookups: LookupCache::new(dns_timeout),
             probes: Mutex::default(),
             overrides,
+            policy,
             v6_answered: AtomicBool::new(false),
         }
+    }
+
+    /// Checks an address against the policy. Addresses the caller supplied in
+    /// `nameserver_addresses` are caller targets; everything else here came
+    /// from DNS or VinylDNS (NS records, glue).
+    fn admit(&self, addr: SocketAddr) -> Result<Target, Refused> {
+        let origin = if self.overrides.values().flatten().any(|a| *a == addr) {
+            Origin::Caller
+        } else {
+            Origin::Discovered
+        };
+        self.policy.admit(addr, origin)
     }
 }
 
@@ -187,9 +209,17 @@ impl VinylDnsServer {
         if let Some(p) = lock(&ctx.probes).get(&key) {
             return p.clone();
         }
-        let mut result = dns::query_message(addr, name, RecordType::SOA, self.dns_timeout, true).await;
+        let target = match ctx.admit(addr) {
+            Ok(t) => t,
+            Err(refused) => {
+                let probe = Probe::Refused(refused.0);
+                lock(&ctx.probes).insert(key, probe.clone());
+                return probe;
+            }
+        };
+        let mut result = dns::query_message(target, name, RecordType::SOA, self.dns_timeout, true).await;
         if matches!(&result, Ok(raw) if raw.rcode == ResponseCode::FormErr) {
-            result = dns::query_message(addr, name, RecordType::SOA, self.dns_timeout, false).await;
+            result = dns::query_message(target, name, RecordType::SOA, self.dns_timeout, false).await;
         }
         let probe = match result {
             Ok(raw) => {
@@ -251,7 +281,14 @@ impl VinylDnsServer {
                 }
             };
             for addr in addrs {
-                match dns::query_message(addr, zone, RecordType::NS, self.dns_timeout, true).await {
+                let target = match ctx.admit(addr) {
+                    Ok(t) => t,
+                    Err(refused) => {
+                        last_error = format!("{host} ({addr}): refused_by_policy: {}", refused.0);
+                        continue;
+                    }
+                };
+                match dns::query_message(target, zone, RecordType::NS, self.dns_timeout, true).await {
                     Ok(raw) if raw.rcode == ResponseCode::NXDomain => {
                         d.issues.push(issue(
                             "not_delegated",
@@ -446,6 +483,12 @@ impl VinylDnsServer {
                     "address": addr.to_string(),
                     "detail": why,
                 })),
+                Probe::Refused(why) => d.issues.push(json!({
+                    "issue": "refused_by_policy",
+                    "host": host,
+                    "address": addr.to_string(),
+                    "detail": why,
+                })),
                 Probe::Unreachable(why) => d.issues.push(json!({
                     "issue": "unreachable",
                     "host": host,
@@ -467,7 +510,8 @@ impl VinylDnsServer {
         // that only the zone itself lists are probed too.
         let name = d.name.clone();
         if let Some(addr) = probed.first_ok
-            && let Ok(raw) = dns::query_message(addr, &name, RecordType::NS, self.dns_timeout, true).await
+            && let Ok(target) = ctx.admit(addr)
+            && let Ok(raw) = dns::query_message(target, &name, RecordType::NS, self.dns_timeout, true).await
             && raw.authoritative
         {
             let ns = ns_in(&raw.answers, &name);

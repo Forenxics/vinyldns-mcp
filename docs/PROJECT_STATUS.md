@@ -2,7 +2,7 @@
 
 _Updated at the end of every working session._
 
-## Current state: v0.3.0 released (2026-12-23); v0.4.0 next: HTTP transport (task 22, design approved)
+## Current state: v0.3.0 released (2026-12-23); v0.4.0 in progress: HTTP transport (task 22), PR 1 (22a + 22b) in testing
 
 **Last session: 2026-12-22 to 2026-12-23 (session 10: tracking update, task 22 design, v0.3.0 release)**
 
@@ -39,6 +39,24 @@ _Updated at the end of every working session._
     reach `nomac.app` to upload the source, and the private repository needs a token to
     clone. Cost $0.41. CI had already passed on macOS (Apple silicon) for the same tree.
   - Proposed task 58: let releases publish without waiting for macOS runners.
+- Tasks 22a and 22b implemented on `feat/22a-22b-owner-and-dns-policy` (v0.4.0 PR 1), with
+  no stdio behaviour change:
+  - 22a: plans carry an `Owner` (`PrincipalId` + session); non-owners get the same "not found"
+    and the plan stays pending; limits 100 on stdio, 20 per user and 1000 in total for a
+    shared store. `Signer` keeps the secret in `Zeroizing` and wipes the derived keys.
+    `VinylDnsClient::with_signer`, `build` (redirect setting, optional credentials) and an
+    unauthenticated mode that sends nothing. `VinylDnsServer::for_caller`,
+    `with_pending_store`, `with_dns_policy` are the seams the HTTP transport will use.
+  - 22b: new `src/dns_policy.rs`. `dns::query`/`query_message` take a `Target`, which only
+    `AddressPolicy::admit` creates, at all 6 call sites. Always-deny set (after IPv4-mapped
+    and NAT64 normalization), port 53 only, caller targets off by default and never private,
+    capped at 10, `cidr[:port]` allow rules that switch on strict mode, local interfaces
+    denied (new dependency `if-addrs` 0.16, MIT/BSD, MSRV and `cargo deny` OK). Refusals are
+    `refused_by_policy` with no packet sent. stdio uses `Unrestricted`.
+  - Checks: fmt, clippy `-D warnings`, 169 tests (new: 13 policy, 3 store, 2 client unit;
+    2 isolation and 5 policy end-to-end, which prove no packet is sent), `cargo +1.89 check`,
+    `cargo deny` (only the existing `windows-link` duplicate warning), and all 5 live smoke
+    suites against the quickstart.
 
 ### Earlier (session 9: forward/reverse and delegation checks, tasks 32 and 33)
 - PR #14 merged (tracking update) at the owner's request, after GitHub cancelled its macOS job
@@ -199,9 +217,9 @@ _Updated at the end of every working session._
 ### Next steps
 1. Owner: create tag `v0.1.0` on commit `b88d355` (task 16c), so the changelog's 0.1.0 link works.
 2. Try the released binary in Claude Code or Claude Desktop with a real user (task 17).
-3. v0.4.0: HTTP transport (task 22) from the approved design, in two PRs: 22a + 22b
-   (refactor and DNS address policy, stdio unchanged), then 22c-22f (the feature, tests, docs).
-   Each gets the twin review. Then the stdio follow-ups (54, 55); task 53 when clients support it.
+3. v0.4.0: finish PR 1 (22a + 22b: twin review, then open the PR when the owner asks), then
+   PR 2 (22c-22f: configuration, the listener, tests, docs) with its own twin review. Then the
+   stdio follow-ups (54, 55); task 53 when clients support it.
 
 ### Decisions
 - Private repository `Forenxics/vinyldns-mcp`.

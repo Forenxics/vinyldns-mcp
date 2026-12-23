@@ -19,6 +19,8 @@ use serde_json::{Map, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 
+use crate::dns_policy::Target;
+
 /// SPF has no dedicated variant in hickory; it is RR type 99.
 const SPF_CODE: u16 = 99;
 /// Upper bound on nameservers discovered from NS records.
@@ -237,8 +239,10 @@ pub fn dns_name(name: &str) -> Result<Name, String> {
 /// Sends one non-recursive query to `server` and returns the whole answer,
 /// whatever its response code. Falls back to TCP when the UDP answer is
 /// truncated. `edns` adds an EDNS(0) OPT record (1232-byte payload).
+///
+/// `server` is a [`Target`]: the outbound address policy must have admitted it.
 pub async fn query_message(
-    server: SocketAddr,
+    server: Target,
     name: &str,
     rtype: RecordType,
     timeout: Duration,
@@ -254,6 +258,7 @@ pub async fn query_message(
         msg.set_edns(opt);
     }
     let id = msg.metadata.id;
+    let server = server.addr();
     let wire = msg
         .to_vec()
         .map_err(|e| QueryError::Failed(format!("could not encode query: {e}")))?;
@@ -280,7 +285,7 @@ pub async fn query_message(
 
 /// Sends one non-recursive query to `server`, falling back to TCP when the
 /// UDP answer is truncated. Only NOERROR and NXDOMAIN count as answers.
-pub async fn query(server: SocketAddr, name: &str, rtype: RecordType, timeout: Duration) -> Result<DnsAnswer, String> {
+pub async fn query(server: Target, name: &str, rtype: RecordType, timeout: Duration) -> Result<DnsAnswer, String> {
     let raw = query_message(server, name, rtype, timeout, true)
         .await
         .map_err(|e| e.to_string())?;
@@ -846,7 +851,10 @@ mod tests {
         let servers = discover_nameservers("example.com").await.unwrap();
         assert!(!servers.is_empty());
         for (host, addr) in servers {
-            let answer = query(addr, "example.com.", RecordType::NS, Duration::from_secs(5))
+            let target = crate::dns_policy::AddressPolicy::Unrestricted
+                .admit(addr, crate::dns_policy::Origin::Discovered)
+                .unwrap();
+            let answer = query(target, "example.com.", RecordType::NS, Duration::from_secs(5))
                 .await
                 .unwrap();
             assert!(!answer.records.is_empty(), "{host} ({addr}) returned no NS records");

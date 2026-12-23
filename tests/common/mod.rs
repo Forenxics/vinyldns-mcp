@@ -106,6 +106,18 @@ pub async fn connect<C: ClientHandler>(cfg: Config, client: C) -> RunningService
     client.serve(client_io).await.expect("MCP handshake")
 }
 
+/// Connects a client to an already-built server (e.g. one made with
+/// `for_caller` or `with_dns_policy`).
+pub async fn connect_server<C: ClientHandler>(server: VinylDnsServer, client: C) -> RunningService<RoleClient, C> {
+    let (server_io, client_io) = tokio::io::duplex(64 * 1024);
+    tokio::spawn(async move {
+        if let Ok(running) = server.serve(server_io).await {
+            let _ = running.waiting().await;
+        }
+    });
+    client.serve(client_io).await.expect("MCP handshake")
+}
+
 /// Like [`connect`], but the client starts with `server/discover` on protocol
 /// 2026-07-28 instead of the legacy `initialize` handshake.
 pub async fn connect_new_protocol(cfg: Config) -> RunningService<RoleClient, NewProtocolClient> {

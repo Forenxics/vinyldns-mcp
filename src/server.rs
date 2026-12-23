@@ -16,7 +16,8 @@ use serde_json::{Map, Value, json};
 
 use crate::client::{ApiError, VinylDnsClient, segment};
 use crate::config::{Config, ConfirmationMode};
-use crate::pending::{PendingChange, PendingStore, PlannedAction};
+use crate::dns_policy::AddressPolicy;
+use crate::pending::{Owner, PendingChange, PendingStore, PlannedAction};
 use crate::policy::{
     ChangeFacts, Facts, MIN_TTL, Policy, PtrTarget, SUPPORTED_TYPES, TtlFact, forward_candidates, ptr_target,
     v6_candidates,
@@ -441,6 +442,11 @@ rmcp::elicit_safe!(ConfirmDecision);
 pub struct VinylDnsServer {
     client: VinylDnsClient,
     pending: Arc<PendingStore>,
+    /// Whose plans this server instance sees: the local user on stdio, the
+    /// calling user (and session) on a shared server.
+    owner: Owner,
+    /// Which addresses the DNS check tools may query.
+    dns_policy: Arc<AddressPolicy>,
     confirmation: ConfirmationMode,
     writes_enabled: bool,
     admin_enabled: bool,
@@ -687,6 +693,8 @@ impl VinylDnsServer {
         Ok(Self {
             client,
             pending: Arc::new(PendingStore::new(config.pending_ttl)),
+            owner: Owner::local(),
+            dns_policy: Arc::new(AddressPolicy::Unrestricted),
             confirmation: config.confirmation,
             writes_enabled: config.enable_writes,
             admin_enabled: config.enable_writes && config.enable_admin,
@@ -695,6 +703,30 @@ impl VinylDnsServer {
             policy: config.policy.clone(),
             tool_router,
         })
+    }
+
+    /// This server acting for another caller: their client (credentials) and
+    /// their plans. Tools, policy and settings stay the same. The HTTP
+    /// transport makes one of these per request.
+    pub fn for_caller(&self, client: VinylDnsClient, owner: Owner) -> Self {
+        Self {
+            client,
+            owner,
+            ..self.clone()
+        }
+    }
+
+    /// Replaces the plan store, e.g. with one shared by every caller of an
+    /// HTTP server and its per-user limits.
+    pub fn with_pending_store(mut self, store: Arc<PendingStore>) -> Self {
+        self.pending = store;
+        self
+    }
+
+    /// Replaces the DNS outbound address policy (stdio: unrestricted).
+    pub fn with_dns_policy(mut self, policy: AddressPolicy) -> Self {
+        self.dns_policy = Arc::new(policy);
+        self
     }
 
     // ----- read tools ------------------------------------------------------
@@ -1320,7 +1352,7 @@ impl VinylDnsServer {
         annotations(title = "List pending changes", read_only_hint = true, open_world_hint = false)
     )]
     async fn list_pending_changes(&self) -> ToolResult {
-        ok_json(json!({ "pending": self.pending.list() }))
+        ok_json(json!({ "pending": self.pending.list(&self.owner) }))
     }
 
     #[tool(
@@ -1334,7 +1366,7 @@ impl VinylDnsServer {
         )
     )]
     async fn discard_pending_change(&self, Parameters(p): Parameters<TokenParam>) -> ToolResult {
-        let found = self.pending.discard(&p.token);
+        let found = self.pending.discard(&self.owner, &p.token);
         ok_json(json!({ "discarded": found }))
     }
 
@@ -1353,7 +1385,7 @@ impl VinylDnsServer {
         Parameters(p): Parameters<TokenParam>,
         ctx: RequestContext<RoleServer>,
     ) -> ToolResult {
-        let change = match self.pending.peek(&p.token) {
+        let change = match self.pending.peek(&self.owner, &p.token) {
             Ok(c) => c,
             Err(e) => return tool_error(e.to_string()),
         };
@@ -1375,7 +1407,7 @@ impl VinylDnsServer {
             match decision {
                 Ok(Some(ConfirmDecision { confirm: true })) => {}
                 Ok(_) | Err(ElicitationError::UserDeclined) => {
-                    self.pending.discard(&p.token);
+                    self.pending.discard(&self.owner, &p.token);
                     return tool_error("The user declined this change; it was discarded and nothing was applied.");
                 }
                 Err(ElicitationError::UserCancelled) => {
@@ -1398,7 +1430,7 @@ impl VinylDnsServer {
             }
         }
 
-        let change = match self.pending.take(&p.token) {
+        let change = match self.pending.take(&self.owner, &p.token) {
             Ok(c) => c,
             Err(e) => return tool_error(e.to_string()),
         };
@@ -1627,7 +1659,7 @@ impl VinylDnsServer {
             Ok(a) => a,
             Err(e) => return tool_error(e),
         };
-        match self.pending.insert(approved, summary, preview) {
+        match self.pending.insert(&self.owner, approved, summary, preview) {
             Ok(change) => ok_json(json!({
                 "status": "pending_confirmation",
                 "token": change.token,

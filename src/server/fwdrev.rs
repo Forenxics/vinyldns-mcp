@@ -19,6 +19,7 @@ use super::VinylDnsServer;
 use super::dns_check::{CONCURRENCY, MAX_DETAILED_PROBLEMS};
 use super::lookup::{LookupCache, LookupError, ManagedZone, records, relative_name, wildcard_for};
 use crate::dns;
+use crate::dns_policy::Origin;
 
 /// The PTR targets found for one address.
 #[derive(Debug, Clone, Default)]
@@ -254,7 +255,15 @@ impl VinylDnsServer {
                     last_error = Some(format!("{label} ({addr}) did not answer earlier in this check"));
                     continue;
                 }
-                match dns::query_message(*addr, &name, RecordType::PTR, self.dns_timeout, true).await {
+                // The live zone's nameservers come from the NS walk.
+                let target = match self.dns_policy.admit(*addr, Origin::Discovered) {
+                    Ok(t) => t,
+                    Err(refused) => {
+                        last_error = Some(format!("{label}: {refused}"));
+                        continue;
+                    }
+                };
+                match dns::query_message(target, &name, RecordType::PTR, self.dns_timeout, true).await {
                     Ok(raw) if matches!(raw.rcode, ResponseCode::NoError | ResponseCode::NXDomain) => {
                         answer = Some(raw);
                         break;
