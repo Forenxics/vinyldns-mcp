@@ -6,6 +6,25 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- Groundwork for the HTTP transport (task 22, PR 1 of 2). stdio behaves exactly as before.
+  - Every planned change now has an owner. Only its owner can list, confirm or discard it;
+    to anyone else it does not exist. stdio has one owner and keeps its limit of 100 plans.
+    A shared server will limit plans to 20 per owner (a user in one session) and 1000 in
+    total.
+  - The request signer keeps the secret key, and the signing keys and HMAC states derived
+    from it, in memory that is wiped when dropped. This matters for per-request keys on a
+    shared server; on stdio the configuration still holds the key for the whole run.
+  - The VinylDNS client can sign with a caller's own keys, can refuse redirects, and can be
+    created without credentials (it then sends nothing).
+  - The DNS check tools send queries only to addresses an outbound address policy has
+    admitted, enforced by the type system. stdio admits everything, as before. A shared
+    server will refuse loopback, link-local, cloud metadata, multicast, reserved and its
+    own addresses (also in IPv4-mapped, NAT64 and 6to4 form), allow only port 53, and turn
+    off caller-supplied nameservers by default. Operator allow rules can widen this; only
+    a rule inside a denied range (such as `127.0.0.1/32:19001`) re-opens it. A refused
+    address shows up as `refused_by_policy`, and no packet is sent to it.
+
 ## [0.3.0] - 2026-12-22
 
 Zone names instead of IDs, `wait_for_change`, a tool allowlist and local write policy,

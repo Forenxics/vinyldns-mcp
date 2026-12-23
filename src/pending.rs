@@ -3,6 +3,11 @@
 //! Every write goes through two steps: a `plan_*` tool validates the input,
 //! looks up current state, and stores a [`PendingChange`] under a random
 //! token; `confirm_change` later applies it. Tokens are single-use and expire.
+//!
+//! Every plan belongs to an [`Owner`]. Only its owner can see, confirm or
+//! discard it; to anyone else it does not exist. On stdio there is one owner
+//! ([`Owner::local`]), so this changes nothing there. A shared server (the
+//! HTTP transport) gives each user, and each session, its own owner.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -14,8 +19,76 @@ use thiserror::Error;
 
 use crate::policy::{Approved, Facts};
 
-/// Upper bound on outstanding plans, so a looping client cannot grow memory without limit.
+/// Upper bound on outstanding plans on stdio, so a looping client cannot grow memory without limit.
 pub const MAX_PENDING: usize = 100;
+
+/// Who a plan belongs to. The whole value is compared: a plan made in one
+/// session cannot be used from another session of the same user.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct Owner {
+    pub principal: PrincipalId,
+    /// The transport session the plan was made in, where there is one.
+    pub session: Option<String>,
+}
+
+impl Owner {
+    /// The single user of a stdio server.
+    pub fn local() -> Self {
+        Self {
+            principal: PrincipalId::Local,
+            session: None,
+        }
+    }
+}
+
+impl std::fmt::Debug for Owner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Session IDs are bearer values: never print them.
+        f.debug_struct("Owner")
+            .field("principal", &self.principal)
+            .field("session", &self.session.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+/// The authenticated identity behind a request.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub enum PrincipalId {
+    /// The user of a stdio server, whose keys come from the environment.
+    Local,
+    /// An HTTP caller, identified by a keyed hash of their VinylDNS key pair.
+    Keys([u8; 32]),
+}
+
+impl std::fmt::Debug for PrincipalId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Local => f.write_str("Local"),
+            // A short prefix is enough to tell callers apart in logs.
+            Self::Keys(fp) => write!(f, "Keys({})", hex::encode(&fp[..4])),
+        }
+    }
+}
+
+/// How many plans may be outstanding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingLimits {
+    pub per_owner: usize,
+    pub total: usize,
+}
+
+impl PendingLimits {
+    /// stdio: one owner, the historical limit.
+    pub const STDIO: Self = Self {
+        per_owner: MAX_PENDING,
+        total: MAX_PENDING,
+    };
+    /// A shared server: each user's plans, and everyone's together.
+    pub const SHARED: Self = Self {
+        per_owner: 20,
+        total: 1000,
+    };
+}
 
 /// The API call a confirmed change will make.
 #[derive(Debug, Clone, PartialEq)]
@@ -102,6 +175,7 @@ pub struct PendingChange {
     /// What the policy checked at plan time; checked again before applying.
     pub facts: Facts,
     pub created: Instant,
+    pub owner: Owner,
 }
 
 /// Serializable view of a pending change for `list_pending_changes`.
@@ -119,20 +193,27 @@ pub enum PendingError {
     NotFound(String),
     #[error("pending change '{0}' expired; plan it again")]
     Expired(String),
-    #[error("too many pending changes ({MAX_PENDING}); confirm or discard some first")]
-    Full,
+    #[error("too many pending changes ({0}); confirm or discard some first")]
+    Full(usize),
 }
 
 #[derive(Debug)]
 pub struct PendingStore {
     ttl: Duration,
+    limits: PendingLimits,
     inner: Mutex<HashMap<String, PendingChange>>,
 }
 
 impl PendingStore {
+    /// A store with the stdio limits.
     pub fn new(ttl: Duration) -> Self {
+        Self::with_limits(ttl, PendingLimits::STDIO)
+    }
+
+    pub fn with_limits(ttl: Duration, limits: PendingLimits) -> Self {
         Self {
             ttl,
+            limits,
             inner: Mutex::new(HashMap::new()),
         }
     }
@@ -151,14 +232,23 @@ impl PendingStore {
         now.saturating_duration_since(change.created) >= self.ttl
     }
 
-    /// Stores a new plan and returns it (including its token).
-    pub fn insert(&self, approved: Approved, summary: String, preview: Value) -> Result<PendingChange, PendingError> {
+    /// Stores a new plan for `owner` and returns it (including its token).
+    pub fn insert(
+        &self,
+        owner: &Owner,
+        approved: Approved,
+        summary: String,
+        preview: Value,
+    ) -> Result<PendingChange, PendingError> {
         let (action, facts) = approved.into_parts();
         let now = Instant::now();
         let mut map = self.lock();
         map.retain(|_, c| !self.is_expired(c, now));
-        if map.len() >= MAX_PENDING {
-            return Err(PendingError::Full);
+        if map.values().filter(|c| c.owner == *owner).count() >= self.limits.per_owner {
+            return Err(PendingError::Full(self.limits.per_owner));
+        }
+        if map.len() >= self.limits.total {
+            return Err(PendingError::Full(self.limits.total));
         }
         let change = PendingChange {
             token: uuid::Uuid::new_v4().to_string(),
@@ -167,44 +257,59 @@ impl PendingStore {
             preview,
             facts,
             created: now,
+            owner: owner.clone(),
         };
         map.insert(change.token.clone(), change.clone());
         Ok(change)
     }
 
-    /// Returns a copy of a live plan without consuming it.
-    pub fn peek(&self, token: &str) -> Result<PendingChange, PendingError> {
+    /// Returns a copy of one of `owner`'s live plans without consuming it.
+    /// Another owner's plan is reported exactly like a missing one.
+    pub fn peek(&self, owner: &Owner, token: &str) -> Result<PendingChange, PendingError> {
         let map = self.lock();
-        let change = map.get(token).ok_or_else(|| PendingError::NotFound(token.into()))?;
+        let change = map
+            .get(token)
+            .filter(|c| c.owner == *owner)
+            .ok_or_else(|| PendingError::NotFound(token.into()))?;
         if self.is_expired(change, Instant::now()) {
             return Err(PendingError::Expired(token.into()));
         }
         Ok(change.clone())
     }
 
-    /// Removes and returns a live plan. Each token can be taken only once.
-    pub fn take(&self, token: &str) -> Result<PendingChange, PendingError> {
-        let change = self
-            .lock()
-            .remove(token)
-            .ok_or_else(|| PendingError::NotFound(token.into()))?;
+    /// Removes and returns one of `owner`'s live plans. Each token can be
+    /// taken only once. Another owner's plan stays pending.
+    pub fn take(&self, owner: &Owner, token: &str) -> Result<PendingChange, PendingError> {
+        let mut map = self.lock();
+        if map.get(token).is_none_or(|c| c.owner != *owner) {
+            return Err(PendingError::NotFound(token.into()));
+        }
+        let change = map.remove(token).ok_or_else(|| PendingError::NotFound(token.into()))?;
         if self.is_expired(&change, Instant::now()) {
             return Err(PendingError::Expired(token.into()));
         }
         Ok(change)
     }
 
-    /// Discards a plan; returns whether it existed.
-    pub fn discard(&self, token: &str) -> bool {
-        self.lock().remove(token).is_some()
+    /// Discards one of `owner`'s plans; returns whether it existed.
+    pub fn discard(&self, owner: &Owner, token: &str) -> bool {
+        let mut map = self.lock();
+        if map.get(token).is_some_and(|c| c.owner == *owner) {
+            map.remove(token);
+            true
+        } else {
+            false
+        }
     }
 
-    pub fn list(&self) -> Vec<PendingSummary> {
+    /// `owner`'s live plans, longest remaining first.
+    pub fn list(&self, owner: &Owner) -> Vec<PendingSummary> {
         let now = Instant::now();
         let mut map = self.lock();
         map.retain(|_, c| !self.is_expired(c, now));
         let mut out: Vec<_> = map
             .values()
+            .filter(|c| c.owner == *owner)
             .map(|c| PendingSummary {
                 token: c.token.clone(),
                 kind: c.action.kind(),
@@ -236,14 +341,25 @@ mod tests {
         Policy::default().approve(action(), Facts::default()).unwrap()
     }
 
+    fn me() -> Owner {
+        Owner::local()
+    }
+
+    fn user(n: u8, session: Option<&str>) -> Owner {
+        Owner {
+            principal: PrincipalId::Keys([n; 32]),
+            session: session.map(str::to_string),
+        }
+    }
+
     #[test]
     fn tokens_are_single_use() {
         let store = PendingStore::new(Duration::from_secs(60));
-        let c = store.insert(approved(), "cancel b1".into(), json!({})).unwrap();
-        assert_eq!(store.peek(&c.token).unwrap().action, action());
-        assert_eq!(store.take(&c.token).unwrap().summary, "cancel b1");
+        let c = store.insert(&me(), approved(), "cancel b1".into(), json!({})).unwrap();
+        assert_eq!(store.peek(&me(), &c.token).unwrap().action, action());
+        assert_eq!(store.take(&me(), &c.token).unwrap().summary, "cancel b1");
         assert_eq!(
-            store.take(&c.token).unwrap_err(),
+            store.take(&me(), &c.token).unwrap_err(),
             PendingError::NotFound(c.token.clone())
         );
     }
@@ -251,38 +367,85 @@ mod tests {
     #[test]
     fn expired_plans_cannot_be_applied() {
         let store = PendingStore::new(Duration::ZERO);
-        let c = store.insert(approved(), "x".into(), json!({})).unwrap();
+        let c = store.insert(&me(), approved(), "x".into(), json!({})).unwrap();
         assert_eq!(
-            store.peek(&c.token).unwrap_err(),
+            store.peek(&me(), &c.token).unwrap_err(),
             PendingError::Expired(c.token.clone())
         );
         assert_eq!(
-            store.take(&c.token).unwrap_err(),
+            store.take(&me(), &c.token).unwrap_err(),
             PendingError::Expired(c.token.clone())
         );
-        assert!(store.list().is_empty());
+        assert!(store.list(&me()).is_empty());
     }
 
     #[test]
     fn discard_and_list() {
         let store = PendingStore::new(Duration::from_secs(60));
-        let a = store.insert(approved(), "a".into(), json!({})).unwrap();
-        let _b = store.insert(approved(), "b".into(), json!({})).unwrap();
-        assert_eq!(store.list().len(), 2);
-        assert!(store.discard(&a.token));
-        assert!(!store.discard(&a.token));
-        assert_eq!(store.list().len(), 1);
+        let a = store.insert(&me(), approved(), "a".into(), json!({})).unwrap();
+        let _b = store.insert(&me(), approved(), "b".into(), json!({})).unwrap();
+        assert_eq!(store.list(&me()).len(), 2);
+        assert!(store.discard(&me(), &a.token));
+        assert!(!store.discard(&me(), &a.token));
+        assert_eq!(store.list(&me()).len(), 1);
     }
 
     #[test]
     fn store_is_bounded() {
         let store = PendingStore::new(Duration::from_secs(60));
         for _ in 0..MAX_PENDING {
-            store.insert(approved(), "x".into(), json!({})).unwrap();
+            store.insert(&me(), approved(), "x".into(), json!({})).unwrap();
         }
         assert_eq!(
-            store.insert(approved(), "x".into(), json!({})).unwrap_err(),
-            PendingError::Full
+            store.insert(&me(), approved(), "x".into(), json!({})).unwrap_err(),
+            PendingError::Full(MAX_PENDING)
         );
+    }
+
+    #[test]
+    fn other_owners_cannot_see_confirm_or_discard_a_plan() {
+        let store = PendingStore::with_limits(Duration::from_secs(60), PendingLimits::SHARED);
+        let alice = user(1, Some("s1"));
+        let c = store.insert(&alice, approved(), "a".into(), json!({})).unwrap();
+        let not_found = PendingError::NotFound(c.token.clone());
+        for other in [user(2, Some("s1")), user(1, Some("s2")), user(1, None), Owner::local()] {
+            assert_eq!(store.peek(&other, &c.token).unwrap_err(), not_found, "{other:?}");
+            assert_eq!(store.take(&other, &c.token).unwrap_err(), not_found, "{other:?}");
+            assert!(!store.discard(&other, &c.token), "{other:?}");
+            assert!(store.list(&other).is_empty(), "{other:?}");
+        }
+        // Still pending for its owner.
+        assert_eq!(store.take(&alice, &c.token).unwrap().summary, "a");
+    }
+
+    #[test]
+    fn shared_limits_apply_per_owner_and_in_total() {
+        let limits = PendingLimits { per_owner: 2, total: 3 };
+        let store = PendingStore::with_limits(Duration::from_secs(60), limits);
+        let (a, b, c) = (user(1, None), user(2, None), user(3, None));
+        store.insert(&a, approved(), "x".into(), json!({})).unwrap();
+        store.insert(&a, approved(), "x".into(), json!({})).unwrap();
+        assert_eq!(
+            store.insert(&a, approved(), "x".into(), json!({})).unwrap_err(),
+            PendingError::Full(2)
+        );
+        store.insert(&b, approved(), "x".into(), json!({})).unwrap();
+        assert_eq!(
+            store.insert(&c, approved(), "x".into(), json!({})).unwrap_err(),
+            PendingError::Full(3)
+        );
+    }
+
+    #[test]
+    fn owner_debug_does_not_print_the_session_id() {
+        let shown = format!("{:?}", user(1, Some("secret-session-id")));
+        assert!(!shown.contains("secret-session-id"), "{shown}");
+        assert!(shown.contains("<redacted>"), "{shown}");
+    }
+
+    #[test]
+    fn principal_debug_does_not_print_the_whole_fingerprint() {
+        let shown = format!("{:?}", PrincipalId::Keys([0xab; 32]));
+        assert_eq!(shown, "Keys(abababab)");
     }
 }

@@ -26,6 +26,7 @@ When a task finishes, its stage is set to **Completed** and the date is recorded
 | 2026-12-22 | Task 22 design (HTTP transport) produced by an adversarial team: two competing designs (per-user keys, OAuth), an independent threat model, an attack round, rebuttals and a final ruling. Per-user keys chosen; OAuth deferred. Approved by the owner, with in-process TLS and caller DNS targets off by default |
 | 2026-12-22 | Owner decision: release tasks 26-33 as **v0.3.0** now; task 22 moves to v0.4.0. v0.3.0 release prepared (PR #17, merged with all 7 CI checks green) |
 | 2026-12-23 | **v0.3.0 released**: 5 prebuilt binaries and `SHA256SUMS.txt`, tag on `d6f9e8b`. The first release run failed before publishing because GitHub had no macOS runner (nothing was published); the owner re-ran the failed jobs and the second attempt passed |
+| 2026-12-23 | Tasks 22a and 22b implemented (v0.4.0 PR 1): plan ownership and limits, zeroized signer, per-caller client, DNS outbound address policy; stdio unchanged |
 
 ## Tasks
 
@@ -60,8 +61,8 @@ When a task finishes, its stage is set to **Completed** and the date is recorded
 | 20b | Live admin smoke test (`scripts/smoke_test_admin.py`) | Completed | 2026-10-08 |
 | 21 | Optional: group management tools (create group, add/remove members) | Waiting | |
 | 22 | v0.4.0: streamable HTTP transport for shared/remote deployment, each user sending their own VinylDNS keys ([design](design/http-transport/design-final.md)) | Started (design approved 2026-12-22; moved from v0.3.0 to v0.4.0 on 2026-12-22) | |
-| 22a | v0.4.0, PR 1: refactor with stdio unchanged: zeroized signer, per-caller VinylDNS client, plan store owned by `PrincipalId`/`Owner` with per-owner caps | Waiting | |
-| 22b | v0.4.0, PR 1: DNS outbound address policy (type-enforced `Target`, port 53, always-deny set, caller targets off over HTTP, strict mode) | Waiting | |
+| 22a | v0.4.0, PR 1: refactor with stdio unchanged: zeroized signer, per-caller VinylDNS client, plan store owned by `PrincipalId`/`Owner` with per-owner caps | Testing (branch `feat/22a-22b-owner-and-dns-policy`; local checks, live smoke tests and twin review done; PR not opened yet) | |
+| 22b | v0.4.0, PR 1: DNS outbound address policy (type-enforced `Target`, port 53, always-deny set, caller targets off over HTTP, strict mode) | Testing (branch `feat/22a-22b-owner-and-dns-policy`; local checks, live smoke tests and twin review done; PR not opened yet) | |
 | 22c | v0.4.0, PR 2: HTTP configuration and startup rules (`VINYLDNS_MCP_TRANSPORT`, `VINYLDNS_MCP_HTTP_*`) | Waiting | |
 | 22d | v0.4.0, PR 2: HTTP listener with in-process TLS, key gate, session and plan isolation, limits, health routes, hardening | Waiting | |
 | 22e | v0.4.0, PR 2: in-process HTTP e2e tests and a live two-user smoke test in `smoke.yml` | Waiting | |

@@ -19,13 +19,17 @@ pub enum ApiError {
     /// The request never got a response (DNS, TLS, timeout, ...).
     #[error("could not reach VinylDNS: {0}")]
     Transport(#[from] reqwest::Error),
+    /// The client has no credentials, so nothing is sent. A shared server's
+    /// template client is like this; each request gets the caller's own.
+    #[error("no VinylDNS credentials for this request")]
+    Unauthenticated,
 }
 
 impl ApiError {
     pub fn status(&self) -> Option<StatusCode> {
         match self {
             Self::Status { status, .. } => Some(*status),
-            Self::Transport(_) => None,
+            Self::Transport(_) | Self::Unauthenticated => None,
         }
     }
 
@@ -50,29 +54,59 @@ impl ApiError {
     }
 }
 
+/// Whether the client follows HTTP redirects from VinylDNS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Redirects {
+    /// reqwest's default (up to 10). stdio keeps this for now (task 54).
+    Follow,
+    /// A 3xx answer is returned as an error. The HTTP transport uses this.
+    Refuse,
+}
+
 #[derive(Debug, Clone)]
 pub struct VinylDnsClient {
     http: reqwest::Client,
     base: Url,
-    signer: Signer,
+    /// `None`: an unauthenticated template client that refuses to send.
+    signer: Option<Signer>,
 }
 
 impl VinylDnsClient {
+    /// A client signing with the configured keys, following redirects.
     pub fn new(config: &Config) -> Result<Self, reqwest::Error> {
-        let http = reqwest::Client::builder()
+        let signer = Signer::new(
+            &config.access_key,
+            &config.secret_key,
+            &config.signing_region,
+            &config.signing_service,
+        );
+        Self::build(config, Redirects::Follow, Some(signer))
+    }
+
+    /// A client with an explicit redirect setting and, optionally, no
+    /// credentials (every call then fails with [`ApiError::Unauthenticated`]).
+    pub fn build(config: &Config, redirects: Redirects, signer: Option<Signer>) -> Result<Self, reqwest::Error> {
+        let mut builder = reqwest::Client::builder()
             .timeout(config.http_timeout)
-            .user_agent(concat!("vinyldns-mcp/", env!("CARGO_PKG_VERSION")))
-            .build()?;
+            .user_agent(concat!("vinyldns-mcp/", env!("CARGO_PKG_VERSION")));
+        if redirects == Redirects::Refuse {
+            builder = builder.redirect(reqwest::redirect::Policy::none());
+        }
         Ok(Self {
-            http,
+            http: builder.build()?,
             base: config.api_url.clone(),
-            signer: Signer::new(
-                &config.access_key,
-                &config.secret_key,
-                &config.signing_region,
-                &config.signing_service,
-            ),
+            signer,
         })
+    }
+
+    /// The same client (connection pool, base URL, redirect setting) signing
+    /// with other credentials.
+    pub fn with_signer(&self, signer: Signer) -> Self {
+        Self {
+            http: self.http.clone(),
+            base: self.base.clone(),
+            signer: Some(signer),
+        }
     }
 
     pub async fn get(&self, path: &str, query: &Query<'_>) -> Result<Value, ApiError> {
@@ -121,14 +155,13 @@ impl VinylDnsClient {
         query: &Query<'_>,
         body: Option<&Value>,
     ) -> Result<Value, ApiError> {
+        let signer = self.signer.as_ref().ok_or(ApiError::Unauthenticated)?;
         let url = self.url(path, query);
         let body_bytes = match body {
             Some(b) => serde_json::to_vec(b).expect("serde_json::Value always serializes"),
             None => Vec::new(),
         };
-        let signed = self
-            .signer
-            .sign(method.as_str(), &url, &body_bytes, std::time::SystemTime::now());
+        let signed = signer.sign(method.as_str(), &url, &body_bytes, std::time::SystemTime::now());
 
         tracing::debug!(%method, %url, "calling VinylDNS");
         let mut req = self
@@ -192,6 +225,50 @@ mod tests {
         assert_eq!(error_message(r#"{"errors":["a","b"]}"#), "a; b");
         assert_eq!(error_message("Zone not found"), "Zone not found");
         assert_eq!(error_message("  "), "(empty response body)");
+    }
+
+    fn config(url: &str) -> Config {
+        let vars = [
+            ("VINYLDNS_API_URL", url),
+            ("VINYLDNS_ACCESS_KEY", "ak"),
+            ("VINYLDNS_SECRET_KEY", "sk"),
+        ];
+        Config::from_lookup(|k| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())).unwrap()
+    }
+
+    #[tokio::test]
+    async fn unauthenticated_clients_send_nothing() {
+        // Port 9 (discard) on loopback: a request that went out would fail
+        // with a transport error, not Unauthenticated.
+        let cfg = config("http://127.0.0.1:9");
+        let client = VinylDnsClient::build(&cfg, Redirects::Refuse, None).unwrap();
+        assert!(matches!(
+            client.get("status", &[]).await,
+            Err(ApiError::Unauthenticated)
+        ));
+        let signed = client.with_signer(Signer::new("ak2", "sk2", "us-east-1", "VinylDNS"));
+        assert!(matches!(signed.get("status", &[]).await, Err(ApiError::Transport(_))));
+    }
+
+    #[tokio::test]
+    async fn refused_redirects_are_errors_and_are_not_followed() {
+        use wiremock::matchers::path;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(path("/status"))
+            .respond_with(ResponseTemplate::new(302).insert_header("Location", format!("{}/elsewhere", server.uri())))
+            .mount(&server)
+            .await;
+        Mock::given(path("/elsewhere"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("{}"))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let cfg = config(&server.uri());
+        let signer = Signer::new("ak", "sk", "us-east-1", "VinylDNS");
+        let refusing = VinylDnsClient::build(&cfg, Redirects::Refuse, Some(signer)).unwrap();
+        let err = refusing.get("status", &[]).await.unwrap_err();
+        assert_eq!(err.status().map(|s| s.as_u16()), Some(302));
     }
 
     #[test]

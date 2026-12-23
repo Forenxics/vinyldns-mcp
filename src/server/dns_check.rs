@@ -15,6 +15,7 @@ use super::delegation::DelegationCtx;
 use super::{ToolResult, VinylDnsServer, api_error, fqdn, ok_json, tool_error};
 use crate::client::segment;
 use crate::dns::{self, SyncStatus};
+use crate::dns_policy::{Origin, Refused, Target};
 
 /// Default and maximum number of record sets `check_zone_dns` inspects.
 const DEFAULT_ZONE_LIMIT: usize = 200;
@@ -97,6 +98,13 @@ const DELEGATION_BUDGET: std::time::Duration = std::time::Duration::from_secs(60
 /// Delegations probed at the same time (each probes up to `CONCURRENCY` addresses).
 const DELEGATION_CONCURRENCY: usize = 4;
 
+/// A nameserver to query and whether the DNS address policy admits it.
+struct Nameserver {
+    label: String,
+    addr: SocketAddr,
+    target: Result<Target, Refused>,
+}
+
 /// Parses `ip` or `ip:port` / `[v6]:port` (port 53 by default).
 fn parse_address(spec: &str) -> Result<SocketAddr, String> {
     let spec = spec.trim();
@@ -128,28 +136,59 @@ fn status_name(s: SyncStatus) -> &'static str {
 
 impl VinylDnsServer {
     /// Picks the nameservers to query: explicit parameter, then configuration,
-    /// then discovery from the zone's NS records.
+    /// then discovery from the zone's NS records. Each address is checked
+    /// against the DNS address policy once, here.
     async fn nameservers_for(
         &self,
         zone_name: &str,
         requested: Option<Vec<String>>,
-    ) -> Result<(Vec<(String, SocketAddr)>, &'static str), String> {
-        let (specs, source) = match requested.filter(|v| !v.is_empty()) {
-            Some(v) => (v, "parameter"),
-            None if !self.dns_nameservers.is_empty() => (self.dns_nameservers.clone(), "configuration"),
-            None => return dns::discover_nameservers(zone_name).await.map(|ns| (ns, "NS records")),
+    ) -> Result<(Vec<Nameserver>, &'static str), String> {
+        let (specs, source, origin) = match requested.filter(|v| !v.is_empty()) {
+            Some(v) => {
+                // Refuse before resolving anything the caller named.
+                self.dns_policy.check_caller_count(v.len()).map_err(|e| e.to_string())?;
+                (v, "parameter", Origin::Caller)
+            }
+            None if !self.dns_nameservers.is_empty() => {
+                (self.dns_nameservers.clone(), "configuration", Origin::Operator)
+            }
+            None => {
+                let found = dns::discover_nameservers(zone_name).await?;
+                let out = found
+                    .into_iter()
+                    .map(|(label, addr)| self.nameserver(label, addr, Origin::Discovered))
+                    .collect();
+                return Ok((out, "NS records"));
+            }
         };
-        let mut out = Vec::new();
+        let mut addrs = Vec::new();
         for spec in specs {
             for addr in dns::resolve_nameserver(&spec).await? {
-                out.push((spec.clone(), addr));
+                addrs.push((spec.clone(), addr));
             }
         }
+        if origin == Origin::Caller {
+            self.dns_policy
+                .check_caller_count(addrs.len())
+                .map_err(|e| e.to_string())?;
+        }
+        let out = addrs
+            .into_iter()
+            .map(|(label, addr)| self.nameserver(label, addr, origin))
+            .collect();
         Ok((out, source))
     }
 
+    fn nameserver(&self, label: String, addr: SocketAddr, origin: Origin) -> Nameserver {
+        Nameserver {
+            target: self.dns_policy.admit(addr, origin),
+            label,
+            addr,
+        }
+    }
+
     /// Compares one record set (as returned by VinylDNS) with each nameserver.
-    async fn check_one(&self, zone_name: &str, rs: &Value, servers: &[(String, SocketAddr)]) -> Value {
+    async fn check_one(&self, zone_name: &str, rs: &Value, servers: &[Nameserver]) -> Value {
         let name = rs.get("name").and_then(Value::as_str).unwrap_or_default();
         let rtype_name = rs.get("type").and_then(Value::as_str).unwrap_or_default();
         let fqdn = fqdn(name, zone_name);
@@ -189,8 +228,23 @@ impl VinylDnsServer {
         let mut answers: Vec<Vec<String>> = Vec::new();
         let mut notes = Vec::new();
         let mut results = Vec::with_capacity(servers.len());
-        for (label, addr) in servers {
-            let entry = match dns::query(*addr, &fqdn, rtype, self.dns_timeout).await {
+        for Nameserver { label, addr, target } in servers {
+            let target = match target {
+                Ok(t) => *t,
+                Err(refused) => {
+                    if severity(SyncStatus::Error) > severity(worst) {
+                        worst = SyncStatus::Error;
+                    }
+                    results.push(json!({
+                        "nameserver": label,
+                        "address": addr.to_string(),
+                        "status": "refused_by_policy",
+                        "error": refused.0,
+                    }));
+                    continue;
+                }
+            };
+            let entry = match dns::query(target, &fqdn, rtype, self.dns_timeout).await {
                 Ok(answer) => {
                     let cmp = dns::compare(&expected, expected_ttl, &answer);
                     if !answer.authoritative {
@@ -392,8 +446,17 @@ impl VinylDnsServer {
             .max_delegations
             .unwrap_or(DEFAULT_DELEGATIONS)
             .clamp(1, MAX_DELEGATIONS);
+        let requested = p.nameserver_addresses.unwrap_or_default();
+        // Caller-supplied addresses: refused or capped before anything is sent.
+        // Both the host entries and their addresses count against the cap.
+        let addresses: usize = requested.values().map(Vec::len).sum();
+        for count in [requested.len(), addresses] {
+            if let Err(e) = self.dns_policy.check_caller_count(count) {
+                return tool_error(e.to_string());
+            }
+        }
         let mut overrides = std::collections::HashMap::new();
-        for (host, specs) in p.nameserver_addresses.unwrap_or_default() {
+        for (host, specs) in requested {
             let mut addrs = Vec::new();
             for spec in specs {
                 match parse_address(&spec) {
@@ -407,7 +470,7 @@ impl VinylDnsServer {
         // The budget covers the whole call: collecting the delegations (which
         // asks the parent zone in live DNS) and probing them.
         let deadline = tokio::time::Instant::now() + DELEGATION_BUDGET;
-        let ctx = DelegationCtx::new(overrides, self.dns_timeout);
+        let ctx = DelegationCtx::new(overrides, self.dns_timeout, self.dns_policy.clone());
         let collected = tokio::time::timeout_at(
             deadline,
             self.delegations(&p.zone_id, &zone_name, p.include_subzones.unwrap_or(true), max, &ctx),
@@ -562,7 +625,7 @@ impl VinylDnsServer {
 
         let mut out = json!({
             "zone": zone_name,
-            "nameservers": servers.iter().map(|(l, a)| format!("{l} ({a})")).collect::<Vec<_>>(),
+            "nameservers": servers.iter().map(|n| format!("{} ({})", n.label, n.addr)).collect::<Vec<_>>(),
             "nameserver_source": source,
             "checked": record_sets.len(),
             "truncated": truncated,
