@@ -2,7 +2,7 @@
 
 _Updated at the end of every working session._
 
-## Current state: v0.3.0 released (2026-12-23); v0.4.0 in progress: HTTP transport (task 22), PR 1 (22a + 22b) in testing
+## Current state: v0.3.0 released (2026-12-23); v0.4.0 in progress: HTTP transport (task 22), PR 1 (22a + 22b) merged, PR 2 (22c-22f) next
 
 **Last session: 2026-12-23 (session 11: tasks 22a and 22b, v0.4.0 PR 1)**
 
@@ -33,12 +33,16 @@ _Updated at the end of every working session._
     Nits taken: more deny ranges (IPv4-compatible, SIIT, local NAT64, 6to4 of denied
     addresses, site-local, 240/4, Azure 168.63.129.16), host bits rejected in rules,
     `Owner` Debug redacts the session ID, override host entries count against the cap,
-    stronger local-address test. Open for the owner: plan cap per session or per user.
+    stronger local-address test. The owner kept the plan cap per user and session.
     Left for 22f: one documented shape for `refused_by_policy` across tools.
   - Checks: fmt, clippy `-D warnings`, 176 tests (new: 17 policy, 4 store, 2 client unit;
     2 isolation and 7 policy end-to-end, which prove no packet is sent or that the refusal
     came from the policy), `cargo +1.89 check`, `cargo deny` (only the existing
     `windows-link` duplicate warning), and all 5 live smoke suites against the quickstart.
+- PR #19 merged on 2026-12-23. CI: 6 of 7 checks green. The macOS job was cancelled after
+  15 minutes without a hosted runner (0 steps; GitHub capacity), and this session's re-run
+  request got HTTP 403, so the owner chose to merge. The same tree passed the macOS-independent
+  checks, and task 58 covers release resilience to the runner shortage.
 
 ### Earlier (session 9: forward/reverse and delegation checks, tasks 32 and 33)
 - PR #14 merged (tracking update) at the owner's request, after GitHub cancelled its macOS job
@@ -233,8 +237,8 @@ _Updated at the end of every working session._
 ### Next steps
 1. Owner: create tag `v0.1.0` on commit `b88d355` (task 16c), so the changelog's 0.1.0 link works.
 2. Try the released binary in Claude Code or Claude Desktop with a real user (task 17).
-3. v0.4.0: finish PR 1 (22a + 22b: twin review, then open the PR when the owner asks), then
-   PR 2 (22c-22f: configuration, the listener, tests, docs) with its own twin review. Then the
+3. v0.4.0: PR 2 (22c-22f: configuration, the listener, tests, docs) with its own twin
+   review. (The owner kept the plan cap per user and session, as designed.) Then the
    stdio follow-ups (54, 55); task 53 when clients support it.
 
 ### Decisions
