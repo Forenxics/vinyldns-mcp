@@ -22,7 +22,6 @@ use anyhow::Context;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
-use hyper_util::server::graceful::GracefulShutdown;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::{StreamableHttpServerConfig, StreamableHttpService};
 use tokio::net::TcpListener;
@@ -36,7 +35,7 @@ use crate::dns_policy::{AddressPolicy, Restricted};
 use crate::pending::{PendingLimits, PendingStore};
 use crate::server::VinylDnsServer;
 
-use gate::{ConnectionCount, Gate};
+use gate::{Activity, Connections, Gate};
 use handler::{HttpServer, HttpState};
 use keys::KeysResolver;
 use sessions::{BoundedSessionManager, SessionRegistry};
@@ -50,6 +49,12 @@ pub const MAX_HEADER_LIST: u32 = 16 * 1024;
 pub const H2_PING: Duration = Duration::from_secs(30);
 /// Open connections at once. A guard against connection floods.
 pub const MAX_CONNECTIONS: usize = 1024;
+/// Open connections per client address (IPv4, or IPv6 /64). Local and
+/// trusted proxies are exempt.
+pub const MAX_CONNECTIONS_PER_CLIENT: usize = 64;
+/// A connection with no request in progress for this long is closed
+/// (HTTP/2 keep-alive pings do not count as activity).
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long shutdown waits for requests in progress.
 pub const DRAIN: Duration = Duration::from_secs(10);
 /// How long a new session has to send `initialize`.
@@ -153,8 +158,8 @@ pub async fn run(
     cancel: CancellationToken,
     shutdown: impl std::future::Future<Output = ()>,
 ) -> anyhow::Result<()> {
-    let graceful = GracefulShutdown::new();
-    let connections = Arc::new(ConnectionCount::default());
+    let stop = CancellationToken::new();
+    let connections = Arc::new(Connections::default());
     let mut builder = auto::Builder::new(TokioExecutor::new());
     builder
         .http1()
@@ -180,32 +185,30 @@ pub async fn run(
             },
             () = &mut shutdown => break,
         };
-        let Some(guard) = connections.try_open(MAX_CONNECTIONS) else {
-            tracing::warn!(%peer, "too many open connections; refusing one");
-            drop(stream);
-            continue;
+        let shared = gate.is_shared_peer(peer.ip());
+        let guard = match connections.try_open(peer.ip(), shared, MAX_CONNECTIONS, MAX_CONNECTIONS_PER_CLIENT) {
+            Ok(g) => g,
+            Err(why) => {
+                if connections.should_warn() {
+                    tracing::warn!(%peer, reason = ?why, "refusing connections: limit reached (logged once a minute)");
+                } else {
+                    tracing::debug!(%peer, reason = ?why, "refused a connection");
+                }
+                drop(stream);
+                continue;
+            }
         };
         let _ = stream.set_nodelay(true);
         let gate = Arc::clone(&gate);
-        let service = service_fn(move |req| {
-            let gate = Arc::clone(&gate);
-            async move { Ok::<_, std::convert::Infallible>(gate.handle(req, peer).await) }
-        });
         let builder = builder.clone();
-        let watcher = graceful.watcher();
+        let stop = stop.clone();
         let tls = tls.clone();
         tokio::spawn(async move {
             let _guard = guard;
             let result = match tls {
-                None => {
-                    let conn = builder.serve_connection(TokioIo::new(stream), service);
-                    watcher.watch(conn.into_owned()).await
-                }
+                None => serve_connection(&builder, TokioIo::new(stream), gate, peer, stop).await,
                 Some(acceptor) => match tokio::time::timeout(HEADER_TIMEOUT, acceptor.accept(stream)).await {
-                    Ok(Ok(tls_stream)) => {
-                        let conn = builder.serve_connection(TokioIo::new(tls_stream), service);
-                        watcher.watch(conn.into_owned()).await
-                    }
+                    Ok(Ok(tls_stream)) => serve_connection(&builder, TokioIo::new(tls_stream), gate, peer, stop).await,
                     Ok(Err(e)) => {
                         tracing::debug!(%peer, error = %e, "TLS handshake failed");
                         return;
@@ -227,13 +230,54 @@ pub async fn run(
     );
     drop(listener);
     cancel.cancel();
-    if tokio::time::timeout(DRAIN, graceful.shutdown()).await.is_err() {
+    stop.cancel();
+    let drained = tokio::time::timeout(DRAIN, async {
+        while connections.open() > 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    if drained.is_err() {
         tracing::warn!(
-            "some connections were still open after {}s; closing them",
+            "{} connection(s) still open after {}s; closing them",
+            connections.open(),
             DRAIN.as_secs()
         );
     }
     Ok(())
+}
+
+/// Serves one connection until it ends, goes idle for [`IDLE_TIMEOUT`], or
+/// `stop` is cancelled; the last two close it gracefully.
+async fn serve_connection<I>(
+    builder: &auto::Builder<TokioExecutor>,
+    io: I,
+    gate: Arc<Gate>,
+    peer: std::net::SocketAddr,
+    stop: CancellationToken,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
+where
+    I: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
+{
+    let activity = Arc::new(Activity::default());
+    let tracked = Arc::clone(&activity);
+    let service = service_fn(move |req| {
+        let gate = Arc::clone(&gate);
+        let active = tracked.start();
+        async move {
+            let response = gate.handle(req, peer).await;
+            Ok::<_, std::convert::Infallible>(gate::hold_until_sent(response, active))
+        }
+    });
+    let conn = builder.serve_connection(io, service);
+    tokio::pin!(conn);
+    tokio::select! {
+        result = conn.as_mut() => return result,
+        () = activity.idle(IDLE_TIMEOUT) => tracing::debug!(%peer, "closing an idle connection"),
+        () = stop.cancelled() => {}
+    }
+    conn.as_mut().graceful_shutdown();
+    conn.await
 }
 
 /// Completes on SIGINT (Ctrl-C) or, on Unix, SIGTERM.

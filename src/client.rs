@@ -220,7 +220,7 @@ impl VinylDnsClient {
         let status = resp.status();
         let text = resp.text().await?;
 
-        if matches!(status.as_u16(), 401 | 403)
+        if is_auth_failure(status, &text)
             && let Some(hook) = &self.on_auth_failure
         {
             (hook.0)();
@@ -236,6 +236,15 @@ impl VinylDnsClient {
         }
         Ok(serde_json::from_str(&text).unwrap_or(Value::String(text)))
     }
+}
+
+/// Whether VinylDNS refused the credentials themselves, as opposed to the
+/// action. VinylDNS answers 401 for every authentication failure and 403 for a
+/// locked account, both with a body starting `Authentication Failed`; other
+/// 403s are permission denials and say nothing about the credentials.
+pub fn is_auth_failure(status: StatusCode, body: &str) -> bool {
+    status == StatusCode::UNAUTHORIZED
+        || (status == StatusCode::FORBIDDEN && body.trim_start().starts_with("Authentication Failed"))
 }
 
 /// Percent-encodes a value for use as one URL path segment.

@@ -122,6 +122,13 @@ impl ServerHandler for HttpServer {
         // The gate always puts a Caller in; a missing one is a bug, not a user error.
         let caller = caller(&context).ok_or_else(|| McpError::internal_error("request was not authenticated", None))?;
         let tool = request.name.to_string();
+        // The name is caller-chosen: log it only if it is one of ours.
+        let logged_tool = if self.get_tool(&tool).is_some() {
+            tool.as_str()
+        } else {
+            "unknown"
+        }
+        .to_string();
         if !caller.ceiling.allows(&tool) {
             return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
                 "Your credentials do not allow the tool {tool}."
@@ -137,6 +144,8 @@ impl ServerHandler for HttpServer {
         let principal = caller.principal.clone();
 
         let state = &self.state;
+        // The permits are held for the whole call, including the wait for the
+        // user's answer when confirm_change asks through elicitation.
         let Some(_call) = state.in_flight.acquire(&principal, PERMIT_WAIT).await else {
             return Ok(busy());
         };
@@ -175,7 +184,8 @@ impl ServerHandler for HttpServer {
             event = "tool_call",
             principal = %caller.label,
             session_hash,
-            tool,
+            ip = caller.ip.map(|i| i.to_string()).unwrap_or_default(),
+            tool = logged_tool,
             outcome,
         );
         result

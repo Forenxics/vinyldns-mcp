@@ -57,6 +57,18 @@ fn bounded_entry<'a, K: Eq + Hash + Clone, V>(
     map.entry(key.clone()).or_insert_with(new)
 }
 
+/// The key per-client limits count by: an IPv4 address (also when written
+/// IPv4-mapped), or an IPv6 /64, since one host usually controls a whole /64.
+pub fn client_key(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(std::net::Ipv6Addr::from(u128::from(v6) & !((1u128 << 64) - 1))),
+        },
+    }
+}
+
 /// A token bucket: `rate` tokens per second, holding at most `burst`.
 #[derive(Debug, Clone)]
 pub struct TokenBucket {
@@ -170,7 +182,7 @@ impl FailureLimiter {
     /// may be probed now. A slowed-down access key gets one probe every
     /// [`AK_SLOW_INTERVAL`]: it is delayed, never locked out.
     pub fn check_unknown(&self, ak_tag: [u8; 8], ip: Option<IpAddr>, now: Instant) -> Result<(), Refusal> {
-        if let Some(ip) = ip {
+        if let Some(ip) = ip.map(client_key) {
             let mut by_ip = lock(&self.by_ip);
             if let Some(f) = by_ip.get_mut(&ip) {
                 f.prune(now);
@@ -197,6 +209,7 @@ impl FailureLimiter {
 
     /// Records a rejected key pair.
     pub fn record_failure(&self, ak_tag: [u8; 8], ip: Option<IpAddr>, now: Instant) {
+        let ip = ip.map(client_key);
         let stale = |f: &Failures| {
             f.times
                 .back()
@@ -227,7 +240,12 @@ impl FailureLimiter {
                 Err(busy)
             }
         })?;
-        lock(&self.rate).take(now).map_err(Refusal::Busy)?;
+        // Known-good callers are real users re-validating (at most once per
+        // cache period each), so a flood of unknown keys must not use up
+        // their rate: only unknown keys draw on the shared bucket.
+        if !known_good {
+            lock(&self.rate).take(now).map_err(Refusal::Busy)?;
+        }
         Ok(permit)
     }
 }
@@ -271,15 +289,14 @@ pub struct SharedPermits {
     held: Arc<Mutex<HashMap<PrincipalId, usize>>>,
 }
 
-/// Held while the work runs; dropping it gives the permit back.
+/// One unit of a principal's share; dropping it gives the unit back.
 #[derive(Debug)]
-pub struct Permit {
-    _total: OwnedSemaphorePermit,
+struct Share {
     principal: PrincipalId,
     held: Arc<Mutex<HashMap<PrincipalId, usize>>>,
 }
 
-impl Drop for Permit {
+impl Drop for Share {
     fn drop(&mut self) {
         let mut held = lock(&self.held);
         if let Some(n) = held.get_mut(&self.principal) {
@@ -291,6 +308,13 @@ impl Drop for Permit {
     }
 }
 
+/// Held while the work runs; dropping it gives the permit back.
+#[derive(Debug)]
+pub struct Permit {
+    _total: OwnedSemaphorePermit,
+    _share: Share,
+}
+
 impl SharedPermits {
     pub fn new(total: usize, per_principal: usize) -> Self {
         Self {
@@ -300,44 +324,46 @@ impl SharedPermits {
         }
     }
 
+    fn try_share(&self, principal: &PrincipalId) -> Option<Share> {
+        let mut held = lock(&self.held);
+        let n = held.entry(principal.clone()).or_insert(0);
+        if *n < self.per_principal {
+            *n += 1;
+            Some(Share {
+                principal: principal.clone(),
+                held: Arc::clone(&self.held),
+            })
+        } else {
+            if *n == 0 {
+                held.remove(principal);
+            }
+            None
+        }
+    }
+
     /// Waits up to `wait` for a permit. `None` means the server is busy.
+    /// Cancel-safe: if this future is dropped, nothing stays taken.
     pub async fn acquire(&self, principal: &PrincipalId, wait: Duration) -> Option<Permit> {
         let deadline = tokio::time::Instant::now() + wait;
-        // The per-principal share is checked first, so one caller queuing
-        // many calls cannot hold the shared permits while it waits.
-        loop {
-            {
-                let mut held = lock(&self.held);
-                let n = held.entry(principal.clone()).or_insert(0);
-                if *n < self.per_principal {
-                    *n += 1;
-                    break;
-                }
+        // The per-principal share comes first, so one caller queuing many
+        // calls cannot hold the shared permits while it waits.
+        let share = loop {
+            if let Some(share) = self.try_share(principal) {
+                break share;
             }
             if tokio::time::Instant::now() >= deadline {
                 return None;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        let share = Permit {
-            _total: match tokio::time::timeout_at(deadline, Arc::clone(&self.total).acquire_owned()).await {
-                Ok(Ok(p)) => p,
-                _ => {
-                    // Give the per-principal share back.
-                    let mut held = lock(&self.held);
-                    if let Some(n) = held.get_mut(principal) {
-                        *n -= 1;
-                        if *n == 0 {
-                            held.remove(principal);
-                        }
-                    }
-                    return None;
-                }
-            },
-            principal: principal.clone(),
-            held: Arc::clone(&self.held),
         };
-        Some(share)
+        let total = tokio::time::timeout_at(deadline, Arc::clone(&self.total).acquire_owned())
+            .await
+            .ok()?
+            .ok()?;
+        Some(Permit {
+            _total: total,
+            _share: share,
+        })
     }
 }
 
@@ -422,13 +448,38 @@ mod tests {
     }
 
     #[test]
-    fn probe_rate_is_global() {
+    fn probe_rate_limits_unknown_keys_only() {
         let l = FailureLimiter::default();
         let now = Instant::now();
         for _ in 0..PROBES_PER_SEC {
             drop(l.probe_permit(false, now).unwrap());
         }
-        assert!(matches!(l.probe_permit(true, now), Err(Refusal::Busy(_))));
+        assert!(matches!(l.probe_permit(false, now), Err(Refusal::Busy(_))));
+        // A flood of unknown keys does not lock out known-good users.
+        assert!(l.probe_permit(true, now).is_ok());
+    }
+
+    #[test]
+    fn clients_are_keyed_by_ipv4_or_ipv6_64() {
+        let k = |s: &str| client_key(s.parse().unwrap());
+        assert_eq!(k("192.0.2.1"), k("::ffff:192.0.2.1"));
+        assert_eq!(k("2001:db8:1:2::1"), k("2001:db8:1:2:ffff::9"));
+        assert_ne!(k("2001:db8:1:2::1"), k("2001:db8:1:3::1"));
+    }
+
+    #[test]
+    fn rotating_ipv6_addresses_in_one_64_share_a_bucket() {
+        let l = FailureLimiter::default();
+        let t0 = Instant::now();
+        for i in 0..IP_FAILURES {
+            let ip: IpAddr = format!("2001:db8::{:x}", i + 1).parse().unwrap();
+            l.record_failure([i as u8; 8], Some(ip), t0);
+        }
+        let fresh: IpAddr = "2001:db8::ffff".parse().unwrap();
+        assert!(matches!(
+            l.check_unknown([99; 8], Some(fresh), t0),
+            Err(Refusal::TooMany(_))
+        ));
     }
 
     #[test]
@@ -454,5 +505,18 @@ mod tests {
         drop(a1);
         assert!(permits.acquire(&p(2), wait).await.is_some());
         assert!(lock(&permits.held).get(&p(1)).is_some());
+    }
+
+    #[tokio::test]
+    async fn cancelled_waits_give_their_share_back() {
+        let permits = SharedPermits::new(1, 2);
+        let _hold = permits.acquire(&p(9), Duration::from_millis(10)).await.unwrap();
+        // p(1) gets its share, then waits for the total; drop that wait.
+        for _ in 0..5 {
+            let who = p(1);
+            let wait = permits.acquire(&who, Duration::from_secs(10));
+            assert!(tokio::time::timeout(Duration::from_millis(20), wait).await.is_err());
+        }
+        assert!(lock(&permits.held).get(&p(1)).is_none(), "no share leaked");
     }
 }

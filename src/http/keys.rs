@@ -58,6 +58,8 @@ pub struct Caller {
     pub label: String,
     pub signer: Signer,
     pub ceiling: ToolCeiling,
+    /// The client address, when known (§2.4). For audit logs.
+    pub ip: Option<IpAddr>,
 }
 
 impl std::fmt::Debug for Caller {
@@ -66,6 +68,7 @@ impl std::fmt::Debug for Caller {
             .field("principal", &self.principal)
             .field("label", &self.label)
             .field("ceiling", &self.ceiling)
+            .field("ip", &self.ip)
             .finish_non_exhaustive()
     }
 }
@@ -310,6 +313,7 @@ impl KeysResolver {
             label: creds.access.clone(),
             signer: signer.clone(),
             ceiling: ToolCeiling::All,
+            ip,
         };
         drop(creds);
 

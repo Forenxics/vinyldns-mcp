@@ -55,12 +55,12 @@ impl OriginRules {
 
     /// The reason a request is refused, if it is.
     pub fn check(&self, uri: &http::Uri, headers: &HeaderMap) -> Result<(), &'static str> {
-        let host = headers
-            .get(header::HOST)
-            .and_then(|h| h.to_str().ok())
-            .map(str::to_string)
-            .or_else(|| uri.authority().map(|a| a.to_string()))
-            .ok_or("missing Host header")?;
+        let host = match headers.get(header::HOST) {
+            // A Host header that is present but unreadable is refused, never
+            // replaced by the request target's authority.
+            Some(h) => h.to_str().map_err(|_| "malformed Host header")?.to_string(),
+            None => uri.authority().map(|a| a.to_string()).ok_or("missing Host header")?,
+        };
         let (host, port) = split_authority(&host).ok_or("malformed Host header")?;
         let host_ok = self
             .allowed_hosts
@@ -95,9 +95,16 @@ impl OriginRules {
             .collect();
         let trusted = |ip: IpAddr| self.trusted_proxies.iter().any(|c| c.contains(ip));
         if !trusted(peer) {
-            // A forwarded request from a proxy we were not told about: its
-            // address is the proxy's, shared by everyone behind it.
-            return forwarded.is_empty().then_some(peer);
+            // Off loopback the server speaks TLS itself, so a remote proxy
+            // must pass TLS through and cannot add X-Forwarded-For: a remote
+            // peer's header was written by the client and is ignored. A
+            // loopback peer that forwards is a local proxy we were not told
+            // about; its address is shared by everyone behind it, so there
+            // is no reliable client address.
+            if peer.is_loopback() || peer.to_canonical().is_loopback() {
+                return forwarded.is_empty().then_some(peer);
+            }
+            return Some(peer);
         }
         for entry in forwarded.iter().rev() {
             match entry.parse::<IpAddr>() {
@@ -111,9 +118,9 @@ impl OriginRules {
 }
 
 /// `host[:port]` → lowercased host without brackets, and the port.
-fn split_authority(s: &str) -> Option<(String, Option<u16>)> {
+pub fn split_authority(s: &str) -> Option<(String, Option<u16>)> {
     let s = s.trim();
-    if s.is_empty() {
+    if s.is_empty() || s.bytes().any(|b| b"/?#@ \t\\".contains(&b) || b.is_ascii_control()) {
         return None;
     }
     if let Some(rest) = s.strip_prefix('[') {
@@ -127,13 +134,14 @@ fn split_authority(s: &str) -> Option<(String, Option<u16>)> {
     match s.rsplit_once(':') {
         // A bare IPv6 address has several colons and no port.
         Some((h, _)) if h.contains(':') => Some((s.to_ascii_lowercase(), None)),
+        Some(("", _)) => None,
         Some((h, p)) => Some((h.to_ascii_lowercase(), Some(p.parse().ok()?))),
         None => Some((s.to_ascii_lowercase(), None)),
     }
 }
 
 /// `scheme://host[:port]` with the default port dropped, lowercased.
-fn normalize_origin(s: &str) -> Option<String> {
+pub fn normalize_origin(s: &str) -> Option<String> {
     let s = s.trim().trim_end_matches('/').to_ascii_lowercase();
     if s == "null" {
         return Some(s);
@@ -211,19 +219,35 @@ fn sessions_full() -> Response<Body> {
 /// Readiness: VinylDNS's `GET /status`, cached for a few seconds.
 struct Readiness {
     client: VinylDnsClient,
-    last: tokio::sync::Mutex<Option<(Instant, bool)>>,
+    last: Mutex<Option<(Instant, bool)>>,
+    /// Held while one request asks VinylDNS; others reuse the last answer.
+    asking: tokio::sync::Mutex<()>,
 }
 
 impl Readiness {
+    fn cached(&self, max_age: Duration) -> Option<bool> {
+        let last = *self.last.lock().unwrap_or_else(|e| e.into_inner());
+        last.filter(|(at, _)| at.elapsed() < max_age).map(|(_, ok)| ok)
+    }
+
     async fn ready(&self) -> bool {
-        let mut last = self.last.lock().await;
-        if let Some((at, ok)) = *last
-            && at.elapsed() < READY_CACHE
-        {
+        if let Some(ok) = self.cached(READY_CACHE) {
+            return ok;
+        }
+        // While another request is asking, answer with the last result, even
+        // if stale, rather than queue behind a slow VinylDNS.
+        let _asking = match self.asking.try_lock() {
+            Ok(guard) => guard,
+            Err(_) => match self.cached(Duration::MAX) {
+                Some(ok) => return ok,
+                None => self.asking.lock().await,
+            },
+        };
+        if let Some(ok) = self.cached(READY_CACHE) {
             return ok;
         }
         let ok = matches!(self.client.status_unsigned().await, Ok(s) if s.is_success());
-        *last = Some((Instant::now(), ok));
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), ok));
         ok
     }
 }
@@ -254,9 +278,16 @@ impl Gate {
             mcp,
             readiness: Readiness {
                 client,
-                last: tokio::sync::Mutex::new(None),
+                last: Mutex::new(None),
+                asking: tokio::sync::Mutex::new(()),
             },
         }
+    }
+
+    /// Whether connections from `peer` carry many users (a local or trusted
+    /// proxy), so they get no per-client connection share.
+    pub fn is_shared_peer(&self, peer: IpAddr) -> bool {
+        peer.to_canonical().is_loopback() || self.rules.trusted_proxies.iter().any(|c| c.contains(peer))
     }
 
     /// Handles one request. `B` is the body type of the connection.
@@ -378,28 +409,148 @@ impl Gate {
     }
 }
 
-/// Counts open connections, for the connection cap.
+/// Open connections, in total and per client address, for the connection caps.
 #[derive(Debug, Default)]
-pub struct ConnectionCount(Mutex<usize>);
+pub struct Connections {
+    inner: Mutex<ConnectionsInner>,
+}
 
-impl ConnectionCount {
-    pub fn try_open(self: &Arc<Self>, max: usize) -> Option<ConnectionGuard> {
-        let mut n = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if *n >= max {
-            return None;
+#[derive(Debug, Default)]
+struct ConnectionsInner {
+    total: usize,
+    per_client: std::collections::HashMap<IpAddr, usize>,
+    last_warning: Option<Instant>,
+}
+
+/// Why a connection was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectionRefusal {
+    Total,
+    PerClient,
+}
+
+impl Connections {
+    /// Admits a connection from `peer`, unless the total or that client's
+    /// share is used up. `shared` peers (local or trusted proxies, which carry
+    /// many users) have no per-client share.
+    pub fn try_open(
+        self: &Arc<Self>,
+        peer: IpAddr,
+        shared: bool,
+        max_total: usize,
+        max_per_client: usize,
+    ) -> Result<ConnectionGuard, ConnectionRefusal> {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.total >= max_total {
+            return Err(ConnectionRefusal::Total);
         }
-        *n += 1;
-        Some(ConnectionGuard(Arc::clone(self)))
+        let key = (!shared).then(|| super::limits::client_key(peer));
+        if let Some(key) = key {
+            let n = inner.per_client.entry(key).or_insert(0);
+            if *n >= max_per_client {
+                return Err(ConnectionRefusal::PerClient);
+            }
+            *n += 1;
+        }
+        inner.total += 1;
+        Ok(ConnectionGuard {
+            connections: Arc::clone(self),
+            key,
+        })
+    }
+
+    pub fn open(&self) -> usize {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).total
+    }
+
+    /// Whether to log a refusal as a warning: at most once a minute, so a
+    /// flood of connections cannot flood the log.
+    pub fn should_warn(&self) -> bool {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let due = inner
+            .last_warning
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(60));
+        if due {
+            inner.last_warning = Some(Instant::now());
+        }
+        due
     }
 }
 
-pub struct ConnectionGuard(Arc<ConnectionCount>);
+pub struct ConnectionGuard {
+    connections: Arc<Connections>,
+    key: Option<IpAddr>,
+}
 
 impl Drop for ConnectionGuard {
     fn drop(&mut self) {
-        let mut n = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
-        *n -= 1;
+        let mut inner = self.connections.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.total -= 1;
+        if let Some(key) = self.key
+            && let Some(n) = inner.per_client.get_mut(&key)
+        {
+            *n -= 1;
+            if *n == 0 {
+                inner.per_client.remove(&key);
+            }
+        }
     }
+}
+
+/// Requests in progress on one connection (a response counts until its
+/// body ends) and when the last one ended, for the idle timeout.
+#[derive(Debug)]
+pub struct Activity {
+    in_flight: std::sync::atomic::AtomicUsize,
+    last: Mutex<tokio::time::Instant>,
+}
+
+impl Default for Activity {
+    fn default() -> Self {
+        Self {
+            in_flight: Default::default(),
+            last: Mutex::new(tokio::time::Instant::now()),
+        }
+    }
+}
+
+pub struct ActiveRequest(Arc<Activity>);
+
+impl Drop for ActiveRequest {
+    fn drop(&mut self) {
+        *self.0.last.lock().unwrap_or_else(|e| e.into_inner()) = tokio::time::Instant::now();
+        self.0.in_flight.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Activity {
+    pub fn start(self: &Arc<Self>) -> ActiveRequest {
+        self.in_flight.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        ActiveRequest(Arc::clone(self))
+    }
+
+    /// Completes once nothing has been in progress for `limit`.
+    pub async fn idle(&self, limit: Duration) {
+        loop {
+            let busy = self.in_flight.load(std::sync::atomic::Ordering::SeqCst) > 0;
+            let quiet = self.last.lock().unwrap_or_else(|e| e.into_inner()).elapsed();
+            if !busy && quiet >= limit {
+                return;
+            }
+            let wait = if busy { limit } else { limit - quiet };
+            tokio::time::sleep(wait.max(Duration::from_millis(100))).await;
+        }
+    }
+}
+
+/// Keeps `guard` alive until the response body has been sent or dropped.
+pub fn hold_until_sent(response: Response<Body>, guard: ActiveRequest) -> Response<Body> {
+    let (parts, body) = response.into_parts();
+    let frames = BodyStream::new(body).map(move |frame| {
+        let _ = &guard;
+        frame
+    });
+    Response::from_parts(parts, BodyExt::boxed(StreamBody::new(frames)))
 }
 
 #[cfg(test)]
@@ -498,8 +649,18 @@ mod tests {
         let peer: IpAddr = "10.0.0.5".parse().unwrap();
         let direct = rules(&[], &[], &[]);
         assert_eq!(direct.client_ip(peer, &HeaderMap::new()), Some(peer));
-        // An unexpected proxy: no per-address bucket rather than a shared one.
-        assert_eq!(direct.client_ip(peer, &h(&[("x-forwarded-for", "192.0.2.1")])), None);
+        // A remote peer cannot have a proxy in front (TLS is end to end):
+        // its own X-Forwarded-For is ignored, so it cannot dodge the limit.
+        assert_eq!(
+            direct.client_ip(peer, &h(&[("x-forwarded-for", "192.0.2.1")])),
+            Some(peer)
+        );
+        // An unexpected local proxy: no per-address bucket rather than a shared one.
+        let local: IpAddr = "127.0.0.1".parse().unwrap();
+        assert_eq!(direct.client_ip(local, &h(&[("x-forwarded-for", "192.0.2.1")])), None);
+        assert_eq!(direct.client_ip(local, &HeaderMap::new()), Some(local));
+        let mapped: IpAddr = "::ffff:127.0.0.1".parse().unwrap();
+        assert_eq!(direct.client_ip(mapped, &h(&[("x-forwarded-for", "192.0.2.1")])), None);
 
         let proxied = rules(&[], &[], &["10.0.0.0/8"]);
         let xff = |v: &str| proxied.client_ip(peer, &h(&[("x-forwarded-for", v)]));
@@ -518,6 +679,19 @@ mod tests {
     }
 
     #[test]
+    fn authority_parsing() {
+        assert_eq!(
+            split_authority("Example.com:8443"),
+            Some(("example.com".into(), Some(8443)))
+        );
+        assert_eq!(split_authority("[::1]:80"), Some(("::1".into(), Some(80))));
+        assert_eq!(split_authority("::1"), Some(("::1".into(), None)));
+        for bad in ["", "[::1", "host:", ":80", "h:abc", "x/path", "a@b", "a b", "[::1]x"] {
+            assert_eq!(split_authority(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
     fn origin_normalization() {
         assert_eq!(
             normalize_origin("HTTPS://Example.com:443/").as_deref(),
@@ -529,6 +703,33 @@ mod tests {
         );
         assert_eq!(normalize_origin("ftp://example.com"), None);
         assert_eq!(normalize_origin("example.com"), None);
+        assert_eq!(normalize_origin("https://example.com/path"), None);
+    }
+
+    #[test]
+    fn unreadable_host_is_refused() {
+        let r = rules(&["localhost"], &[], &[]);
+        let mut m = HeaderMap::new();
+        m.insert(header::HOST, HeaderValue::from_bytes(b"local\xffhost").unwrap());
+        let absolute: http::Uri = "http://localhost/healthz".parse().unwrap();
+        assert_eq!(r.check(&absolute, &m), Err("malformed Host header"));
+    }
+
+    #[tokio::test]
+    async fn rejection_bodies_are_byte_identical() {
+        use super::super::keys::FailClass::*;
+        let mut bodies = Vec::new();
+        for c in [Bearer, Missing, Duplicate, Malformed, NotAllowed, Rejected] {
+            let body = reject(AuthReject::Invalid(c))
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes();
+            bodies.push(body);
+        }
+        assert!(bodies.iter().all(|b| b == &bodies[0]));
+        assert_eq!(&bodies[0][..], INVALID_CREDENTIALS.as_bytes());
     }
 
     #[test]
@@ -551,12 +752,36 @@ mod tests {
     }
 
     #[test]
-    fn connection_cap() {
-        let count = Arc::new(ConnectionCount::default());
-        let a = count.try_open(2).unwrap();
-        let _b = count.try_open(2).unwrap();
-        assert!(count.try_open(2).is_none());
-        drop(a);
-        assert!(count.try_open(2).is_some());
+    fn connection_caps() {
+        let c = Arc::new(Connections::default());
+        let a: IpAddr = "192.0.2.1".parse().unwrap();
+        let b: IpAddr = "192.0.2.2".parse().unwrap();
+        let g1 = c.try_open(a, false, 3, 2).unwrap();
+        let _g2 = c.try_open(a, false, 3, 2).unwrap();
+        assert_eq!(c.try_open(a, false, 3, 2).err(), Some(ConnectionRefusal::PerClient));
+        // A shared peer (local or trusted proxy) has no per-client share.
+        let _g3 = c.try_open(b, true, 3, 2).unwrap();
+        assert_eq!(c.try_open(b, false, 3, 2).err(), Some(ConnectionRefusal::Total));
+        drop(g1);
+        assert_eq!(c.open(), 2);
+        assert!(c.try_open(a, false, 3, 2).is_ok());
+        assert!(c.should_warn());
+        assert!(!c.should_warn());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_waits_for_quiet_and_for_streams_to_end() {
+        let a = Arc::new(Activity::default());
+        let req = a.start();
+        // Busy: not idle, however long it takes.
+        assert!(
+            tokio::time::timeout(Duration::from_secs(300), a.idle(Duration::from_secs(60)))
+                .await
+                .is_err()
+        );
+        drop(req);
+        let t0 = tokio::time::Instant::now();
+        a.idle(Duration::from_millis(200)).await;
+        assert!(t0.elapsed() >= Duration::from_millis(100));
     }
 }

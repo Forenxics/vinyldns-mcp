@@ -2,11 +2,35 @@
 
 _Updated at the end of every working session._
 
-## Current state: v0.3.0 released (2026-12-23); v0.4.0 in progress: HTTP transport (task 22), PR 1 (22a + 22b) merged, PR 2 (22c-22f) next
+## Current state: v0.3.0 released (2026-12-23); v0.4.0 in progress: HTTP transport (task 22), PR 1 (22a + 22b) merged, PR 2: 22c and 22d implemented, 22e and 22f next
 
-**Last session: 2026-12-23 (session 11: tasks 22a and 22b, v0.4.0 PR 1)**
+**Last session: 2026-12-24 (session 12: tasks 22c and 22d, v0.4.0 PR 2 part 1)**
 
 ### Done this session
+- Tasks 22c and 22d implemented on `feat/22c-22d-http-transport` (not pushed yet):
+  - 22c: `Transport` and `HttpConfig` in `src/config.rs` with every setting and startup
+    rule of design §6 (TLS required off loopback, allowed hosts required off loopback, no
+    server keys in HTTP mode, `https` API URL unless loopback, `token` confirmation with
+    writes only with `=unsafe`, bounded numbers, HTTP settings refused on stdio, unknown
+    `VINYLDNS_MCP_HTTP_*` refused). `--help` lists them. 14 new config tests.
+  - 22d: new `src/http/` (`mod`, `gate`, `keys`, `limits`, `sessions`, `handler`):
+    hyper-util listener with in-process rustls (TLS 1.2+, h2 and http/1.1), `/mcp`,
+    `/healthz`, `/healthz?ready`, 404 for everything else; Host/Origin checks on every
+    route; the keys gate (generic 401, 400 on Bearer plus keys, validation cache,
+    known-good set, failure limiter per access key, per address and global, single-flight
+    probes); 20 req/s per user; session ownership bound inside the session manager;
+    session caps with 503; plans purged when a session ends; per-caller handler with tool
+    permits and the `elicit` version pin; graceful shutdown; core dumps off. New
+    dependencies: hyper, hyper-util, http, http-body, http-body-util, bytes, tokio-rustls
+    (aws-lc-rs, already used by reqwest), rustls-pki-types, tokio-util, tower-service,
+    rustix (unix); MSRV 1.89 and `cargo deny` OK.
+  - Live check against the quickstart with curl: health, 404, Host/Origin 403, 401s, 400,
+    tool calls signed with the caller's keys, another user's session 404, DELETE needs
+    keys, version pin, session cap 503, TLS (h2, http/1.1, TLS 1.1 refused), SIGTERM drain.
+  - Checks: fmt, clippy `-D warnings`, all tests (lib 136), `cargo +1.89 check`,
+    `cargo deny`, and all 5 stdio smoke suites (stdio unchanged).
+
+### Earlier (session 11: tasks 22a and 22b, v0.4.0 PR 1)
 - Tasks 22a and 22b implemented on `feat/22a-22b-owner-and-dns-policy` (v0.4.0 PR 1), with
   no stdio behaviour change:
   - 22a: plans carry an `Owner` (`PrincipalId` + session); non-owners get the same "not found"
@@ -237,9 +261,9 @@ _Updated at the end of every working session._
 ### Next steps
 1. Owner: create tag `v0.1.0` on commit `b88d355` (task 16c), so the changelog's 0.1.0 link works.
 2. Try the released binary in Claude Code or Claude Desktop with a real user (task 17).
-3. v0.4.0: PR 2 (22c-22f: configuration, the listener, tests, docs) with its own twin
-   review. (The owner kept the plan cap per user and session, as designed.) Then the
-   stdio follow-ups (54, 55); task 53 when clients support it.
+3. v0.4.0 PR 2: finish 22e (`tests/http.rs` end-to-end, `scripts/smoke_test_http.py`
+   and its `smoke.yml` step) and 22f (docs), then open the PR with the twin review record.
+   Then the stdio follow-ups (54, 55); task 53 when clients support it.
 
 ### Decisions
 - Private repository `Forenxics/vinyldns-mcp`.
@@ -259,7 +283,7 @@ _Updated at the end of every working session._
   parameters for test hermeticity (the e2e parent lookup really reaches the root servers).
 
 ### Known limitations
-- stdio transport only (one user per process); HTTP transport planned for v0.4.0 (task 22).
+- The HTTP transport (task 22) is implemented but not released or documented yet (22e, 22f).
 - Plans live in memory and are lost when the server restarts. This is intended:
   a stale plan should not survive a restart.
 - No group management tools yet (task 21).

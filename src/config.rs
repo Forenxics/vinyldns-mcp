@@ -317,15 +317,18 @@ impl Config {
             })?,
         };
 
-        let dns_allowed_nets = split_list(get("VINYLDNS_MCP_DNS_ALLOWED_NETS"))
-            .iter()
-            .map(|s| NetRule::parse(s))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|reason| ConfigError::Invalid {
-                name: "VINYLDNS_MCP_DNS_ALLOWED_NETS",
-                reason,
-            })?;
         set_but_empty("VINYLDNS_MCP_DNS_ALLOWED_NETS")?;
+        let dns_allowed_nets = match get("VINYLDNS_MCP_DNS_ALLOWED_NETS") {
+            None => Vec::new(),
+            Some(v) => non_empty_list("VINYLDNS_MCP_DNS_ALLOWED_NETS", &v)?,
+        }
+        .iter()
+        .map(|s| NetRule::parse(s))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|reason| ConfigError::Invalid {
+            name: "VINYLDNS_MCP_DNS_ALLOWED_NETS",
+            reason,
+        })?;
 
         let transport = match get("VINYLDNS_MCP_TRANSPORT").map(|v| v.to_ascii_lowercase()).as_deref() {
             None | Some("stdio") => Transport::Stdio,
@@ -434,6 +437,19 @@ fn split_list(value: Option<String>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Splits a list setting that is set; a value with no entries (such as `,`)
+/// is a mistake, not "no restriction".
+fn non_empty_list(name: &'static str, value: &str) -> Result<Vec<String>, ConfigError> {
+    let list = split_list(Some(value.to_string()));
+    if list.is_empty() {
+        return Err(ConfigError::Invalid {
+            name,
+            reason: format!("'{value}' has no entries; unset it instead"),
+        });
+    }
+    Ok(list)
+}
+
 /// Reads and checks the `VINYLDNS_MCP_HTTP_*` settings.
 fn http_config(
     lookup: &impl Fn(&str) -> Option<String>,
@@ -514,10 +530,19 @@ fn http_config(
 
     set_but_empty("VINYLDNS_MCP_HTTP_ALLOWED_HOSTS")?;
     let allowed_hosts = match get("VINYLDNS_MCP_HTTP_ALLOWED_HOSTS") {
-        Some(v) => split_list(Some(v))
-            .into_iter()
-            .map(|h| h.to_ascii_lowercase())
-            .collect(),
+        Some(v) => {
+            let hosts: Vec<String> = non_empty_list("VINYLDNS_MCP_HTTP_ALLOWED_HOSTS", &v)?
+                .into_iter()
+                .map(|h| h.to_ascii_lowercase())
+                .collect();
+            if let Some(bad) = hosts.iter().find(|h| crate::http::gate::split_authority(h).is_none()) {
+                return Err(invalid(
+                    "VINYLDNS_MCP_HTTP_ALLOWED_HOSTS",
+                    format!("'{bad}' is not host or host:port"),
+                ));
+            }
+            hosts
+        }
         None if loopback => vec!["localhost".into(), "127.0.0.1".into(), "::1".into()],
         None => {
             return Err(invalid(
@@ -528,15 +553,18 @@ fn http_config(
     };
 
     set_but_empty("VINYLDNS_MCP_HTTP_ALLOWED_ORIGINS")?;
-    let allowed_origins: Vec<String> = split_list(get("VINYLDNS_MCP_HTTP_ALLOWED_ORIGINS"))
-        .into_iter()
-        .map(|o| o.trim_end_matches('/').to_ascii_lowercase())
-        .collect();
+    let allowed_origins: Vec<String> = match get("VINYLDNS_MCP_HTTP_ALLOWED_ORIGINS") {
+        None => Vec::new(),
+        Some(v) => non_empty_list("VINYLDNS_MCP_HTTP_ALLOWED_ORIGINS", &v)?
+            .into_iter()
+            .map(|o| o.trim_end_matches('/').to_ascii_lowercase())
+            .collect(),
+    };
     for o in &allowed_origins {
-        if o != "null" && !(o.starts_with("https://") || o.starts_with("http://")) {
+        if crate::http::gate::normalize_origin(o).is_none() {
             return Err(invalid(
                 "VINYLDNS_MCP_HTTP_ALLOWED_ORIGINS",
-                format!("'{o}' must be scheme://host[:port]"),
+                format!("'{o}' must be http(s)://host[:port] or null"),
             ));
         }
     }
@@ -545,7 +573,9 @@ fn http_config(
     let allowed_access_keys = match get("VINYLDNS_MCP_HTTP_ALLOWED_ACCESS_KEYS") {
         None => None,
         Some(v) => {
-            let keys: HashSet<String> = split_list(Some(v)).into_iter().collect();
+            let keys: HashSet<String> = non_empty_list("VINYLDNS_MCP_HTTP_ALLOWED_ACCESS_KEYS", &v)?
+                .into_iter()
+                .collect();
             if let Some(bad) = keys.iter().find(|k| !valid_access_key(k)) {
                 return Err(invalid(
                     "VINYLDNS_MCP_HTTP_ALLOWED_ACCESS_KEYS",
@@ -557,11 +587,14 @@ fn http_config(
     };
 
     set_but_empty("VINYLDNS_MCP_HTTP_TRUSTED_PROXIES")?;
-    let trusted_proxies = split_list(get("VINYLDNS_MCP_HTTP_TRUSTED_PROXIES"))
-        .iter()
-        .map(|s| Cidr::parse(s))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|reason| invalid("VINYLDNS_MCP_HTTP_TRUSTED_PROXIES", reason))?;
+    let trusted_proxies = match get("VINYLDNS_MCP_HTTP_TRUSTED_PROXIES") {
+        None => Vec::new(),
+        Some(v) => non_empty_list("VINYLDNS_MCP_HTTP_TRUSTED_PROXIES", &v)?,
+    }
+    .iter()
+    .map(|s| Cidr::parse(s))
+    .collect::<Result<Vec<_>, _>>()
+    .map_err(|reason| invalid("VINYLDNS_MCP_HTTP_TRUSTED_PROXIES", reason))?;
 
     let allow_token_confirmation = match get("VINYLDNS_MCP_HTTP_ALLOW_TOKEN_CONFIRMATION").as_deref() {
         None => false,
@@ -968,6 +1001,47 @@ mod tests {
         assert_eq!(
             invalid_name(Config::from_lookup(env(&bad)).unwrap_err()),
             "VINYLDNS_MCP_DNS_ALLOWED_NETS"
+        );
+    }
+
+    #[test]
+    fn comma_only_lists_and_unparsable_entries_are_refused() {
+        for name in [
+            "VINYLDNS_MCP_HTTP_ALLOWED_HOSTS",
+            "VINYLDNS_MCP_HTTP_ALLOWED_ORIGINS",
+            "VINYLDNS_MCP_HTTP_ALLOWED_ACCESS_KEYS",
+            "VINYLDNS_MCP_HTTP_TRUSTED_PROXIES",
+            "VINYLDNS_MCP_DNS_ALLOWED_NETS",
+        ] {
+            assert_eq!(invalid_name(http_with(&[(name, " , ,")]).unwrap_err()), name);
+        }
+        for (name, bad) in [
+            ("VINYLDNS_MCP_HTTP_ALLOWED_HOSTS", "h:abc"),
+            ("VINYLDNS_MCP_HTTP_ALLOWED_HOSTS", "host/path"),
+            ("VINYLDNS_MCP_HTTP_ALLOWED_ORIGINS", "https://x/path"),
+            ("VINYLDNS_MCP_HTTP_ALLOWED_ORIGINS", "ftp://x"),
+        ] {
+            assert_eq!(invalid_name(http_with(&[(name, bad)]).unwrap_err()), name, "{bad}");
+        }
+    }
+
+    #[test]
+    fn more_http_bounds_and_loopback_forms() {
+        for (name, bad) in [
+            ("VINYLDNS_MCP_HTTP_SESSION_IDLE_SECS", "29"),
+            ("VINYLDNS_MCP_HTTP_SESSION_IDLE_SECS", "86401"),
+            ("VINYLDNS_MCP_HTTP_AUTH_CACHE_SECS", "3601"),
+        ] {
+            assert_eq!(invalid_name(http_with(&[(name, bad)]).unwrap_err()), name);
+        }
+        // A loopback IPv6 bind needs neither TLS nor allowed hosts.
+        assert!(http_with(&[("VINYLDNS_MCP_HTTP_BIND", "[::1]:8765")]).is_ok());
+        // An HTTP setting that is set but empty still counts as set on stdio.
+        let mut stdio = BASE.to_vec();
+        stdio.push(("VINYLDNS_MCP_HTTP_RATE_LIMIT", ""));
+        assert_eq!(
+            invalid_name(Config::from_lookup(env(&stdio)).unwrap_err()),
+            "VINYLDNS_MCP_HTTP_RATE_LIMIT"
         );
     }
 
