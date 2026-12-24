@@ -260,6 +260,8 @@ pub struct Gate {
     registry: Arc<SessionRegistry>,
     mcp: StreamableHttpService<HttpServer, BoundedSessionManager>,
     readiness: Readiness,
+    /// When the unlisted-proxy warning was last logged.
+    proxy_warning: Mutex<Option<Instant>>,
 }
 
 impl Gate {
@@ -276,11 +278,27 @@ impl Gate {
             rates: RequestRates::new(http.rate_limit),
             registry,
             mcp,
+            proxy_warning: Mutex::new(None),
             readiness: Readiness {
                 client,
                 last: Mutex::new(None),
                 asking: tokio::sync::Mutex::new(()),
             },
+        }
+    }
+
+    /// A remote peer sent X-Forwarded-For without being a trusted proxy: most
+    /// likely a TLS-bridging proxy that should be in TRUSTED_PROXIES (else
+    /// all its users share one client address). Logged at most once a minute.
+    fn warn_unlisted_proxy(&self, peer: IpAddr) {
+        let mut last = self.proxy_warning.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
+            *last = Some(Instant::now());
+            tracing::warn!(
+                %peer,
+                "ignoring X-Forwarded-For from a peer not in VINYLDNS_MCP_HTTP_TRUSTED_PROXIES; \
+                 if it is your proxy, list it there (logged once a minute)"
+            );
         }
     }
 
@@ -336,6 +354,9 @@ impl Gate {
         }
         let (mut parts, body) = req.into_parts();
         let ip = self.rules.client_ip(peer.ip(), &parts.headers);
+        if ip == Some(peer.ip()) && parts.headers.contains_key("x-forwarded-for") && !self.is_shared_peer(peer.ip()) {
+            self.warn_unlisted_proxy(peer.ip());
+        }
         let caller = match self.resolver.resolve(&mut parts, ip).await {
             Ok(c) => c,
             Err(r) => return reject(r),
@@ -498,7 +519,8 @@ impl Drop for ConnectionGuard {
 }
 
 /// Requests in progress on one connection (a response counts until its
-/// body ends) and when the last one ended, for the idle timeout.
+/// body ends) and when the connection last made progress (a request ended or
+/// a body frame was produced), for the idle timeout.
 #[derive(Debug)]
 pub struct Activity {
     in_flight: std::sync::atomic::AtomicUsize,
@@ -518,7 +540,7 @@ pub struct ActiveRequest(Arc<Activity>);
 
 impl Drop for ActiveRequest {
     fn drop(&mut self) {
-        *self.0.last.lock().unwrap_or_else(|e| e.into_inner()) = tokio::time::Instant::now();
+        self.0.touch();
         self.0.in_flight.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
@@ -529,28 +551,65 @@ impl Activity {
         ActiveRequest(Arc::clone(self))
     }
 
-    /// Completes once nothing has been in progress for `limit`.
-    pub async fn idle(&self, limit: Duration) {
+    fn touch(&self) {
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = tokio::time::Instant::now();
+    }
+
+    /// Completes once nothing has been in progress for `idle`, or requests
+    /// are in progress but none has produced anything for `stalled` (a
+    /// client that never reads, or never opens its HTTP/2 flow-control
+    /// window). Event streams send a keep-alive every 15 s, so a healthy
+    /// stream never looks stalled.
+    pub async fn idle(&self, idle: Duration, stalled: Duration) {
         loop {
             let busy = self.in_flight.load(std::sync::atomic::Ordering::SeqCst) > 0;
+            let limit = if busy { stalled } else { idle };
             let quiet = self.last.lock().unwrap_or_else(|e| e.into_inner()).elapsed();
-            if !busy && quiet >= limit {
+            if quiet >= limit {
                 return;
             }
-            let wait = if busy { limit } else { limit - quiet };
-            tokio::time::sleep(wait.max(Duration::from_millis(100))).await;
+            // Re-check at least every `idle`, since `busy` can change.
+            tokio::time::sleep((limit - quiet).min(idle).max(Duration::from_millis(100))).await;
         }
+    }
+}
+
+/// A response body that holds an [`ActiveRequest`] until it ends or is
+/// dropped, and records progress for each frame. Size hints pass through, so
+/// fixed-size responses keep their Content-Length.
+struct Tracked {
+    inner: Body,
+    guard: ActiveRequest,
+}
+
+impl http_body::Body for Tracked {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, Infallible>>> {
+        let polled = std::pin::Pin::new(&mut self.inner).poll_frame(cx);
+        if let std::task::Poll::Ready(Some(_)) = &polled {
+            self.guard.0.touch();
+        }
+        polled
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        self.inner.size_hint()
     }
 }
 
 /// Keeps `guard` alive until the response body has been sent or dropped.
 pub fn hold_until_sent(response: Response<Body>, guard: ActiveRequest) -> Response<Body> {
-    let (parts, body) = response.into_parts();
-    let frames = BodyStream::new(body).map(move |frame| {
-        let _ = &guard;
-        frame
-    });
-    Response::from_parts(parts, BodyExt::boxed(StreamBody::new(frames)))
+    let (parts, inner) = response.into_parts();
+    Response::from_parts(parts, BodyExt::boxed(Tracked { inner, guard }))
 }
 
 #[cfg(test)]
@@ -772,16 +831,37 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn idle_waits_for_quiet_and_for_streams_to_end() {
         let a = Arc::new(Activity::default());
+        let idle = Duration::from_secs(60);
+        let stalled = Duration::from_secs(600);
         let req = a.start();
-        // Busy: not idle, however long it takes.
-        assert!(
-            tokio::time::timeout(Duration::from_secs(300), a.idle(Duration::from_secs(60)))
-                .await
-                .is_err()
-        );
+        // Busy and making progress: not idle.
+        for _ in 0..5 {
+            assert!(
+                tokio::time::timeout(Duration::from_secs(120), a.idle(idle, stalled))
+                    .await
+                    .is_err()
+            );
+            a.touch();
+        }
+        // Busy without progress: stalled, so treated as idle.
+        let t0 = tokio::time::Instant::now();
+        a.idle(idle, stalled).await;
+        assert!(t0.elapsed() >= stalled - Duration::from_secs(1));
         drop(req);
         let t0 = tokio::time::Instant::now();
-        a.idle(Duration::from_millis(200)).await;
-        assert!(t0.elapsed() >= Duration::from_millis(100));
+        a.idle(Duration::from_millis(200), stalled).await;
+        assert!(t0.elapsed() >= Duration::from_millis(200));
+    }
+
+    #[tokio::test]
+    async fn tracked_bodies_keep_their_length_and_release_the_guard() {
+        let a = Arc::new(Activity::default());
+        let response = text(StatusCode::OK, "hello");
+        let tracked = hold_until_sent(response, a.start());
+        assert_eq!(http_body::Body::size_hint(tracked.body()).exact(), Some(5));
+        assert_eq!(a.in_flight.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let body = tracked.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&body[..], b"hello");
+        assert_eq!(a.in_flight.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 }

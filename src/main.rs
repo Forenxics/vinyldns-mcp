@@ -74,13 +74,11 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
-    // rmcp logs whole messages at trace level, which can include TSIG keys;
-    // a shared server keeps it quiet unless VINYLDNS_MCP_LOG says otherwise.
     let http_mode = std::env::var("VINYLDNS_MCP_TRANSPORT").is_ok_and(|t| t.trim().eq_ignore_ascii_case("http"));
-    let default_filter = if http_mode { "info,rmcp=warn" } else { "info" };
+    let filter = log_filter(std::env::var("VINYLDNS_MCP_LOG").ok(), http_mode);
     // stdout carries the MCP protocol on stdio, so all logging goes to stderr.
     tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_env("VINYLDNS_MCP_LOG").unwrap_or_else(|_| EnvFilter::new(default_filter)))
+        .with_env_filter(EnvFilter::try_new(&filter).unwrap_or_else(|_| EnvFilter::new(log_filter(None, http_mode))))
         .with_writer(std::io::stderr)
         .with_ansi(false)
         .init();
@@ -106,4 +104,34 @@ async fn main() -> anyhow::Result<()> {
     let service = server.serve(stdio()).await.context("MCP handshake failed")?;
     service.waiting().await?;
     Ok(())
+}
+
+/// The log filter: `VINYLDNS_MCP_LOG`, or `info`. rmcp logs raw session IDs
+/// at info and whole messages (plan tokens, TSIG keys) at trace, so over HTTP
+/// `rmcp=warn` is added unless the filter names rmcp itself.
+fn log_filter(configured: Option<String>, http_mode: bool) -> String {
+    let filter = configured
+        .map(|f| f.trim().to_string())
+        .filter(|f| !f.is_empty())
+        .unwrap_or_else(|| "info".into());
+    if http_mode && !filter.split(',').any(|d| d.trim().starts_with("rmcp")) {
+        format!("{filter},rmcp=warn")
+    } else {
+        filter
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::log_filter;
+
+    #[test]
+    fn http_keeps_rmcp_quiet_unless_asked() {
+        assert_eq!(log_filter(None, false), "info");
+        assert_eq!(log_filter(None, true), "info,rmcp=warn");
+        assert_eq!(log_filter(Some("debug".into()), true), "debug,rmcp=warn");
+        assert_eq!(log_filter(Some("debug,rmcp=debug".into()), true), "debug,rmcp=debug");
+        assert_eq!(log_filter(Some("debug".into()), false), "debug");
+        assert_eq!(log_filter(Some(" ".into()), true), "info,rmcp=warn");
+    }
 }

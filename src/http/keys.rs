@@ -288,8 +288,8 @@ impl KeysResolver {
             target: "vinyldns_mcp::audit",
             event = "auth_fail",
             reason_class = class.as_str(),
-            ak_tag = ak_tag.map(hex::encode).unwrap_or_default(),
-            ip = ip.map(|i| i.to_string()).unwrap_or_default(),
+            ak_tag = ak_tag.map(hex::encode).as_deref(),
+            ip = ip.map(tracing::field::display),
         );
     }
 
@@ -347,7 +347,7 @@ impl KeysResolver {
                 lock(&self.known_good).insert(fp, now + KNOWN_GOOD_TTL, now);
                 Ok(caller)
             }
-            Err(ApiError::Status { status, .. }) if matches!(status.as_u16(), 401 | 403) => {
+            Err(ApiError::Status { status, message }) if crate::client::is_auth_failure(status, &message) => {
                 self.evict(&caller.principal);
                 self.limiter.record_failure(ak_tag, ip, now);
                 Self::audit_fail(FailClass::Rejected, Some(ak_tag), ip);
@@ -593,6 +593,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_403_that_is_not_an_auth_failure_is_not_counted() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let api = MockServer::start().await;
+        // E.g. a web application firewall in front of VinylDNS.
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(403).set_body_string("Request blocked"))
+            .mount(&api)
+            .await;
+        let r = resolver(&api.uri(), 60);
+        assert_eq!(
+            r.resolve(&mut parts(OK), None).await.unwrap_err(),
+            AuthReject::Unavailable(Duration::from_secs(5))
+        );
+    }
+
+    #[tokio::test]
     async fn known_good_bypasses_the_limiter_until_revoked() {
         use wiremock::matchers::method;
         use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -603,7 +620,7 @@ mod tests {
             .mount(&api)
             .await;
         Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(403))
+            .respond_with(ResponseTemplate::new(401).set_body_string("Authentication Failed: bad signature"))
             .mount(&api)
             .await;
         let mut r = resolver(&api.uri(), 60);

@@ -63,7 +63,8 @@ above still apply to each user, and these are added (details in
 12. **One answer for every authentication failure.** Missing, malformed,
     rejected and locked-account credentials all get the same 401 body, so an
     attacker learns nothing about which keys exist. Revoked keys stop
-    working at the next tool call that VinylDNS rejects.
+    working at the next tool call that VinylDNS rejects, and at the latest
+    when the keys cache expires (60 s by default).
 13. **Transport safety.** TLS 1.2 or 1.3 is required off loopback, along with
     an explicit list of accepted Host values. A browser `Origin` is refused
     unless listed, which blocks DNS rebinding against a loopback server.

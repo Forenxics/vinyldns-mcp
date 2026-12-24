@@ -23,12 +23,15 @@ All notable changes to this project are documented here. The format follows
     does not exist. A session's plans are dropped when it ends.
   - Limits: 20 requests/s per user, 100 sessions (10 per user), 8 tool calls at once per
     user (64 in total), fewer for the DNS check and `wait_for_change` tools, 1 MiB bodies,
-    1024 connections (64 per client address), and idle connections close after 60 s.
+    1024 connections (64 per client address), and idle connections close after 60 s (or
+    after 5 minutes without progress, for clients that stop reading).
   - `GET /healthz` (liveness) and `GET /healthz?ready` (VinylDNS reachable).
   - The DNS check tools use the outbound address policy, and callers cannot name their own
     nameservers unless `VINYLDNS_MCP_HTTP_DNS_CALLER_TARGETS=true`. Refusals are marked
     `refused_by_policy`.
   - Audit log lines (`vinyldns_mcp::audit`) for each tool call and each failed key check.
+    Over HTTP, `rmcp=warn` is added to the log filter unless it names `rmcp`, because the
+    MCP library logs raw session IDs and messages at lower levels.
   - With `elicit` confirmation the server does not offer protocol version 2026-07-28, which
     has no elicitation. `token` confirmation with writes refuses to start unless
     `VINYLDNS_MCP_HTTP_ALLOW_TOKEN_CONFIRMATION=unsafe`.

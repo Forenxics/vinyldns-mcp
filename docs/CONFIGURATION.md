@@ -22,7 +22,7 @@ message that names the variable.
 | `VINYLDNS_MCP_TOOLS` | no | – | Comma-separated tool names and groups (`all`, `read`, `write`, `admin`, `dns`, `wait`) to register. Narrows the tool set; it cannot enable write or admin tools that the settings above leave off. See [POLICY.md](POLICY.md). |
 | `VINYLDNS_MCP_POLICY_FILE` | no | – | Path to a TOML policy file that limits writes by zone, record type, TTL and batch size. Read once at startup. See [POLICY.md](POLICY.md). |
 | `VINYLDNS_MCP_DNS_ALLOWED_NETS` | no | – | Comma-separated `cidr[:port]` ranges (`192.0.2.0/24`, `127.0.0.1/32:19001`, `[2001:db8::/32]:5353`) the DNS tools may also query. Enforced over HTTP only, where setting it also makes every target not set by the operator match an entry; see [HTTP.md](HTTP.md#dns-checks-on-a-shared-server). |
-| `VINYLDNS_MCP_LOG` | no | `info` (`info,rmcp=warn` over HTTP) | Log filter in [`tracing` `EnvFilter`](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html) syntax, e.g. `debug` or `vinyldns_mcp=debug`. Logs go to **stderr**, because stdout carries the MCP protocol. |
+| `VINYLDNS_MCP_LOG` | no | `info` (over HTTP `rmcp=warn` is added unless the filter names `rmcp`) | Log filter in [`tracing` `EnvFilter`](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html) syntax, e.g. `debug` or `vinyldns_mcp=debug`. Logs go to **stderr**, because stdout carries the MCP protocol. |
 | `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` | no | – | Standard proxy variables. The system proxy configuration is honored. |
 
 ## HTTP transport

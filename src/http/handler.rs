@@ -167,7 +167,7 @@ impl ServerHandler for HttpServer {
             .client
             .with_signer(caller.signer.clone())
             .with_auth_failure_hook(AuthFailureHook::new(move || resolver.evict(&evicted)));
-        let session_hash = session.as_deref().map(session_hash).unwrap_or_default();
+        let session_hash = session.as_deref().map(session_hash);
         let owner = Owner { principal, session };
         let result = state
             .template
@@ -183,8 +183,8 @@ impl ServerHandler for HttpServer {
             target: "vinyldns_mcp::audit",
             event = "tool_call",
             principal = %caller.label,
-            session_hash,
-            ip = caller.ip.map(|i| i.to_string()).unwrap_or_default(),
+            session_hash = session_hash.as_deref(),
+            ip = caller.ip.map(tracing::field::display),
             tool = logged_tool,
             outcome,
         );

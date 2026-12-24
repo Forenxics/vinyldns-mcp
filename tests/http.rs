@@ -32,6 +32,7 @@ const BOB: (&str, &str) = ("bobAccessKey1", "bobSecretKey1");
 struct Server {
     base: String,
     stop: Option<oneshot::Sender<()>>,
+    task: Option<tokio::task::JoinHandle<anyhow::Result<()>>>,
 }
 
 impl Drop for Server {
@@ -59,7 +60,7 @@ async fn start(api: &MockServer, extra: &[(&str, &str)]) -> Server {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let (stop, stopped) = oneshot::channel::<()>();
-    tokio::spawn(vinyldns_mcp::http::run(
+    let task = tokio::spawn(vinyldns_mcp::http::run(
         listener,
         None,
         prepared.gate,
@@ -68,7 +69,11 @@ async fn start(api: &MockServer, extra: &[(&str, &str)]) -> Server {
             let _ = stopped.await;
         },
     ));
-    Server { base, stop: Some(stop) }
+    Server {
+        base,
+        stop: Some(stop),
+        task: Some(task),
+    }
 }
 
 /// VinylDNS answering the key probe for everyone, and a zone to plan in.
@@ -146,6 +151,8 @@ fn json_of(r: &CallToolResult) -> Value {
 
 const INIT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"raw","version":"1"}}}"#;
 
+const STILL_OPEN: &str = "<response still open after 2 s>";
+
 struct Raw {
     status: u16,
     headers: reqwest::header::HeaderMap,
@@ -171,10 +178,11 @@ async fn raw(
     let resp = req.send().await.unwrap();
     let status = resp.status().as_u16();
     let headers = resp.headers().clone();
-    // SSE responses stay open; one event is enough here.
+    // SSE responses may stay open: mark that, so no assertion on the body
+    // can pass because the body was never read.
     let body = match tokio::time::timeout(Duration::from_secs(2), resp.text()).await {
         Ok(Ok(t)) => t,
-        _ => String::new(),
+        _ => STILL_OPEN.to_string(),
     };
     Raw { status, headers, body }
 }
@@ -232,7 +240,9 @@ async fn routes_and_host_origin_checks() {
 #[tokio::test]
 async fn unauthenticated_requests_are_refused_without_a_probe() {
     let api = vinyldns().await;
-    let server = start(&api, &[]).await;
+    // One session at most: if any refused request had opened one, the real
+    // initialize at the end would get 503.
+    let server = start(&api, &[("VINYLDNS_MCP_HTTP_MAX_SESSIONS", "1")]).await;
     use reqwest::Method as M;
     let generic = r#"{"error":"invalid VinylDNS credentials"}"#;
     for m in [M::POST, M::GET, M::DELETE] {
@@ -271,6 +281,7 @@ async fn unauthenticated_requests_are_refused_without_a_probe() {
         400
     );
     assert_eq!(probes(&api).await, 0, "no probe for malformed credentials");
+    raw_session(&server, ALICE).await;
 }
 
 /// Keys VinylDNS rejects get the same 401; a later 401 on a tool call makes
@@ -467,12 +478,12 @@ async fn request_rate_per_user() {
     }
     assert!(statuses.contains(&429), "{statuses:?}");
     // Another user is not affected.
-    assert_ne!(
-        raw(&server, M::POST, "/mcp", &keys(BOB), Some(ping.into()))
-            .await
-            .status,
-        429
-    );
+    let sid = raw_session(&server, BOB).await;
+    let mut bob = keys(BOB);
+    bob.push(("mcp-session-id", &sid));
+    bob.push(("mcp-protocol-version", "2025-06-18"));
+    let r = raw(&server, M::POST, "/mcp", &bob, Some(ping.into())).await;
+    assert_eq!(r.status, 200, "{}", r.body);
 }
 
 /// `elicit` confirmation: 2026-07-28 (no elicitation) is not offered, so
@@ -497,8 +508,16 @@ async fn elicit_pins_the_protocol_version() {
         "{}",
         r.body
     );
-    // The legacy handshake then lands on 2025-11-25.
-    let init = INIT.replace("2025-06-18", "2025-11-25");
+    // A sessionless 2026-07-28 tool call is refused too.
+    let call = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_zones","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"raw","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}}}"#;
+    let mut hc = keys(ALICE);
+    hc.push(("mcp-protocol-version", "2026-07-28"));
+    hc.push(("mcp-method", "tools/call"));
+    hc.push(("mcp-name", "list_zones"));
+    let r = raw(&pinned, reqwest::Method::POST, "/mcp", &hc, Some(call.into())).await;
+    assert!(r.body.contains("Unsupported protocol version"), "{}", r.body);
+    // A client offering 2026-07-28 in initialize lands on 2025-11-25.
+    let init = INIT.replace("2025-06-18", "2026-07-28");
     let r = raw(&pinned, reqwest::Method::POST, "/mcp", &keys(ALICE), Some(init)).await;
     assert!(r.body.contains(r#""protocolVersion":"2025-11-25""#), "{}", r.body);
 
@@ -609,17 +628,111 @@ async fn allowed_nets_reopen_a_local_nameserver() {
     assert!(dns.packets.load(Ordering::SeqCst) > 0, "the query was sent");
 }
 
-/// Shutdown: the server stops accepting and `run` returns.
+/// Shutdown: the listener closes, an open event stream is ended, and `run`
+/// returns well within the drain time.
 #[tokio::test]
-async fn shutdown_stops_the_listener() {
+async fn shutdown_ends_open_streams_and_returns() {
     let api = vinyldns().await;
     let mut server = start(&api, &[]).await;
+    let sid = raw_session(&server, ALICE).await;
+    let mut h = keys(ALICE);
+    h.push(("mcp-session-id", &sid));
+    h.push(("mcp-protocol-version", "2025-06-18"));
+    let initialized = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.to_string();
     assert_eq!(
-        raw(&server, reqwest::Method::GET, "/healthz", &[], None).await.status,
-        200
+        raw(&server, reqwest::Method::POST, "/mcp", &h, Some(initialized))
+            .await
+            .status,
+        202
     );
+    let mut req = http_client()
+        .get(format!("{}/mcp", server.base))
+        .header("accept", "text/event-stream");
+    for (k, v) in &h {
+        req = req.header(*k, *v);
+    }
+    let stream = req.send().await.unwrap();
+    assert_eq!(stream.status(), 200);
+
+    let started = std::time::Instant::now();
     server.stop.take().unwrap().send(()).unwrap();
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let task = server.task.take().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("run returns while a stream is open")
+        .unwrap()
+        .unwrap();
+    assert!(started.elapsed() < Duration::from_secs(5));
+    // The stream ends rather than hanging.
+    let rest = tokio::time::timeout(Duration::from_secs(5), stream.bytes()).await;
+    assert!(rest.is_ok(), "the event stream was closed");
     let refused = http_client().get(format!("{}/healthz", server.base)).send().await;
     assert!(refused.is_err(), "nothing listens after shutdown");
+}
+
+/// T-9: a trace-level log of a whole session holds no secret, signature,
+/// raw session ID or plan token. rmcp stays at warn, as the binary forces over
+/// HTTP (it logs raw session IDs at info and messages at trace).
+#[tokio::test]
+async fn trace_logs_hold_no_secrets() {
+    use std::io::Write;
+    #[derive(Clone, Default)]
+    struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl Write for Capture {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let capture = Capture::default();
+    let sink = capture.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_env_filter("trace,rmcp=warn")
+        .with_writer(move || sink.clone())
+        .with_ansi(false)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let api = vinyldns().await;
+    let writes = [
+        ("VINYLDNS_MCP_ENABLE_WRITES", "true"),
+        ("VINYLDNS_MCP_CONFIRMATION", "elicit"),
+    ];
+    let server = start(&api, &writes).await;
+    let sid = raw_session(&server, ALICE).await;
+    // A rejected secret goes through the failure path too.
+    raw(
+        &server,
+        reqwest::Method::POST,
+        "/mcp",
+        &keys((ALICE.0, "wrongSecretKey")),
+        Some(INIT.into()),
+    )
+    .await;
+    let alice = connect(
+        &server,
+        ALICE,
+        TestClient {
+            elicit_answer: Some(false),
+        },
+    )
+    .await;
+    let args = json!({ "zone_id": ZONE, "name": "www", "record_type": "A", "ttl": 300, "records": [{ "address": "10.0.0.5" }] });
+    let token = json_of(&call(&alice, "plan_create_record_set", args).await)["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    call(&alice, "confirm_change", json!({ "token": token })).await;
+    drop(alice);
+
+    let log = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+    assert!(log.contains("tool_call"), "the capture works");
+    for secret in [ALICE.1, "wrongSecretKey", "Signature=", sid.as_str(), token.as_str()] {
+        if let Some(line) = log.lines().find(|l| l.contains(secret)) {
+            panic!("the log contains {secret:?}: {line}");
+        }
+    }
 }

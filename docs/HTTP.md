@@ -79,11 +79,16 @@ Clients then use `https://mcp-dns.example.com:8765/mcp`.
 ### Behind a reverse proxy
 
 TLS is end to end by design, so put the server directly on the network or
-behind a TCP (layer 4) load balancer that passes TLS through. If an HTTP proxy
-on the same host must sit in front, bind the server to loopback and list the
-proxy in `VINYLDNS_MCP_HTTP_TRUSTED_PROXIES`. The server then takes the client
-address from `X-Forwarded-For`, which it uses for per-client limits and audit
-logs.
+behind a TCP (layer 4) load balancer that passes TLS through. The server uses
+the client address for per-client limits and audit logs, so whatever sits in
+front decides what that address is:
+
+| In front | What to do |
+|---|---|
+| Nothing, or a layer 4 load balancer that keeps client addresses (PROXY protocol is not supported) | Nothing. |
+| A layer 4 load balancer that does not keep client addresses | List it in `VINYLDNS_MCP_HTTP_TRUSTED_PROXIES`. Otherwise all users count as one client, sharing 64 connections and 20 failed key checks per 5 minutes. When listed, its connections have no per-client limits. |
+| An HTTP proxy on the same host | Bind the server to loopback and list the proxy in `TRUSTED_PROXIES`. The client address then comes from `X-Forwarded-For`. |
+| A remote HTTP proxy that ends TLS and opens a new TLS connection | List it in `TRUSTED_PROXIES`. Otherwise its `X-Forwarded-For` is ignored, and the server logs a warning about it once a minute. |
 
 ## Endpoints
 
@@ -168,10 +173,10 @@ of that user's tool slots (see below).
 | Planned changes | 1000 in total, 20 per user | `MAX_PENDING` |
 | Tool calls running at once | 64 in total, 8 per user (DNS tools 8 / 2; `wait_for_change` 32 / 4) | – |
 | Connections | 1024 in total, 64 per client address | – |
-| Idle connection | closed after 60 s with nothing in progress | – |
+| Idle connection | HTTP/2: closed after 60 s with nothing in progress. HTTP/1.1: closed after 10 s between requests. Either: closed when requests in progress have sent nothing for 5 minutes (a client that stops reading) | – |
 | Headers | 16 KiB, which must arrive within 10 s | – |
-| Server-sent event streams | at most 1 hour; also closed once the keys need checking again | – |
-| Failed key checks | 10 per access key and 20 per client address in 5 minutes, then 429 | – |
+| Standalone (`GET`) event streams | at most 1 hour, and closed within 5 s once a tool call finds the keys revoked | – |
+| Failed key checks | after 10 for one access key in 5 minutes, that key is checked at most once every 2 s. After 20 from one client address in 5 minutes, 429 until the window passes | – |
 
 Client addresses are counted per IPv4 address or IPv6 /64. Loopback peers and
 trusted proxies are exempt from the per-address connection limit, because
@@ -202,19 +207,24 @@ sent to it.
 
 ## Logs
 
-Logs go to stderr. Over HTTP the default filter is `info,rmcp=warn`. Audit
+Logs go to stderr. Over HTTP the default filter is `info,rmcp=warn`, and
+`rmcp=warn` is added to any `VINYLDNS_MCP_LOG` that does not mention `rmcp`.
+At lower levels the MCP library logs raw session IDs (at info) and whole
+messages, including plan tokens (at trace); name `rmcp` explicitly to get
+them, for debugging only. Audit
 lines use the target `vinyldns_mcp::audit`, so a filter such as
 `warn,vinyldns_mcp::audit=info` keeps only them. Each tool call logs one line:
 
 ```
-INFO vinyldns_mcp::audit: event="tool_call" principal=okAccessKey session_hash=3f9a0c1d2e4b ip=192.0.2.7 tool="list_zones" outcome="ok"
+INFO vinyldns_mcp::audit: event="tool_call" principal=okAccessKey session_hash="3f9a0c1d2e4b" ip=192.0.2.7 tool="list_zones" outcome="ok"
 ```
 
 - `principal` is the access key. It is logged only after VinylDNS has
   accepted it.
 - `session_hash` is a short hash of the session ID, so a log line cannot be
   used to take over a session.
-- `ip` is the client address, when known.
+- `ip` is the client address. It is left out when the address is not known,
+  and `session_hash` is left out for calls without a session.
 - `tool` is `unknown` for names the server does not have.
 - `outcome` is `ok`, `error` or `protocol_error`.
 

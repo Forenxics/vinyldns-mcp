@@ -2,7 +2,7 @@
 
 _Updated at the end of every working session._
 
-## Current state: v0.3.0 released (2026-12-23); v0.4.0 in progress: HTTP transport (task 22), PR 1 (22a + 22b) merged, PR 2 (22c-22f) implemented and in twin review, not pushed yet
+## Current state: v0.3.0 released (2026-12-23); v0.4.0 in progress: HTTP transport (task 22), PR 1 (22a + 22b) merged, PR 2 (22c-22f) complete and twin-reviewed, not pushed yet
 
 **Last session: 2026-12-24 (session 12: tasks 22c-22f, v0.4.0 PR 2)**
 
@@ -57,7 +57,33 @@ _Updated at the end of every working session._
   CHANGELOG updated. The 401 hint names the HTTP key headers.
 - Checks on `fa723b6`: fmt, clippy, all tests (lib 147, http 13, other suites unchanged),
   `cargo +1.89 check`, `cargo deny`, all 5 stdio smoke suites and the HTTP smoke suite live.
-- Twin review round 2 (fixes, tests, docs): in progress.
+- Twin review round 2 (of `f9616b4` and `fa723b6`): decisions 2, 3 and 6 agreed (the
+  sessionless 2026-07-28 behaviour is not a hole: plans are shared only between clients
+  with the same keys, and elicit mode refuses that protocol); 1 and 4 improved; 5
+  disagreed on six doc points. No blocking findings. 5 should-fix findings and 5 nits, all
+  verified and accepted, none disputed:
+  - S1: a client that never opens its HTTP/2 flow-control window (or never reads on
+    HTTP/1.1) kept a connection busy forever, and the wait after a graceful close had no
+    bound. Now progress is recorded per body frame, a connection whose requests send
+    nothing for 5 minutes is closed, and the close is bounded by the 10 s drain;
+  - S2 (confirmed with curl): the body wrapper dropped size hints, so every response was
+    chunked. A small `Body` wrapper now passes them through (Content-Length is back);
+  - S3: reverse-proxy guidance per deployment shape, and a once-a-minute warning when an
+    untrusted remote peer sends `X-Forwarded-For`;
+  - S4: doc corrections (event stream lifetime, log field rendering, per-key slow-down
+    rather than 429, HTTP/1.1 idle time, revocation timing);
+  - S5: tests for shutdown with an open event stream (awaits `run`), T-9 (trace log holds
+    no secret, signature, session ID or token), T-2 (no session created), and stronger
+    rate-limit and protocol-pin assertions;
+  - nits: the key probe uses `is_auth_failure` (a firewall's 403 is not a key failure),
+    connections still open after the drain are aborted, absent audit fields are left out,
+    `raw()` marks unread bodies, the idle unit test asserts the full limit.
+  - The T-9 test found that rmcp logs raw session IDs at info. Over HTTP, `rmcp=warn` is now
+    added to any `VINYLDNS_MCP_LOG` that does not name rmcp.
+  - Not taken: the twin's optional ideas of evicting the longest-idle connection at the
+    total cap and a `Notify` instead of polling; tracked below as possible follow-ups.
+- Final checks: fmt, clippy, all tests (lib 149, http 14), `cargo +1.89 check`, `cargo deny`,
+  HTTP and stdio smoke suites live.
 
 ### Earlier (session 11: tasks 22a and 22b, v0.4.0 PR 1)
 - Tasks 22a and 22b implemented on `feat/22a-22b-owner-and-dns-policy` (v0.4.0 PR 1), with
@@ -290,8 +316,8 @@ _Updated at the end of every working session._
 ### Next steps
 1. Owner: create tag `v0.1.0` on commit `b88d355` (task 16c), so the changelog's 0.1.0 link works.
 2. Try the released binary in Claude Code or Claude Desktop with a real user (task 17).
-3. v0.4.0 PR 2: apply the round 2 twin findings, then push `feat/22c-22d-http-transport`
-   and open the PR with the twin review record (when the owner asks). Then the v0.4.0
+3. v0.4.0 PR 2: push `feat/22c-22d-http-transport` and open the PR with the twin review
+   record (when the owner asks). Then the v0.4.0
    release, the stdio follow-ups (54, 55), and task 53 when clients support it.
 
 ### Decisions
@@ -316,6 +342,9 @@ _Updated at the end of every working session._
   Sessions and plans are in memory per process, so it runs as one instance (or with users
   pinned to an instance). Clients on protocol 2026-07-28 have no sessions, so their plans
   belong to the user rather than to one client.
+- At the total connection cap (1024) new connections are refused; an attacker with 16 or
+  more addresses could fill it until the idle timeouts free slots. Possible follow-up:
+  evict the longest-idle or never-authenticated connection instead.
 - Plans live in memory and are lost when the server restarts. This is intended:
   a stale plan should not survive a restart.
 - No group management tools yet (task 21).

@@ -55,6 +55,10 @@ pub const MAX_CONNECTIONS_PER_CLIENT: usize = 64;
 /// A connection with no request in progress for this long is closed
 /// (HTTP/2 keep-alive pings do not count as activity).
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// A connection whose requests have produced nothing for this long is closed
+/// too (a client that stops reading). Longer than any tool call can wait
+/// silently; event streams send keep-alives every [`SSE_KEEP_ALIVE`].
+pub const STALL_TIMEOUT: Duration = Duration::from_secs(300);
 /// How long shutdown waits for requests in progress.
 pub const DRAIN: Duration = Duration::from_secs(10);
 /// How long a new session has to send `initialize`.
@@ -160,6 +164,7 @@ pub async fn run(
 ) -> anyhow::Result<()> {
     let stop = CancellationToken::new();
     let connections = Arc::new(Connections::default());
+    let mut tasks = tokio::task::JoinSet::new();
     let mut builder = auto::Builder::new(TokioExecutor::new());
     builder
         .http1()
@@ -185,6 +190,8 @@ pub async fn run(
             },
             () = &mut shutdown => break,
         };
+        // Reap finished connection tasks.
+        while tasks.try_join_next().is_some() {}
         let shared = gate.is_shared_peer(peer.ip());
         let guard = match connections.try_open(peer.ip(), shared, MAX_CONNECTIONS, MAX_CONNECTIONS_PER_CLIENT) {
             Ok(g) => g,
@@ -203,7 +210,7 @@ pub async fn run(
         let builder = builder.clone();
         let stop = stop.clone();
         let tls = tls.clone();
-        tokio::spawn(async move {
+        tasks.spawn(async move {
             let _guard = guard;
             let result = match tls {
                 None => serve_connection(&builder, TokioIo::new(stream), gate, peer, stop).await,
@@ -243,6 +250,7 @@ pub async fn run(
             connections.open(),
             DRAIN.as_secs()
         );
+        tasks.shutdown().await;
     }
     Ok(())
 }
@@ -273,11 +281,18 @@ where
     tokio::pin!(conn);
     tokio::select! {
         result = conn.as_mut() => return result,
-        () = activity.idle(IDLE_TIMEOUT) => tracing::debug!(%peer, "closing an idle connection"),
+        () = activity.idle(IDLE_TIMEOUT, STALL_TIMEOUT) => tracing::debug!(%peer, "closing an idle connection"),
         () = stop.cancelled() => {}
     }
     conn.as_mut().graceful_shutdown();
-    conn.await
+    // A client that does not read could hold a graceful close open forever.
+    match tokio::time::timeout(DRAIN, conn).await {
+        Ok(result) => result,
+        Err(_) => {
+            tracing::debug!(%peer, "connection did not close in time; dropping it");
+            Ok(())
+        }
+    }
 }
 
 /// Completes on SIGINT (Ctrl-C) or, on Unix, SIGTERM.
