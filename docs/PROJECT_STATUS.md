@@ -2,9 +2,9 @@
 
 _Updated at the end of every working session._
 
-## Current state: v0.3.0 released (2026-12-23); v0.4.0 in progress: HTTP transport (task 22), PR 1 (22a + 22b) merged, PR 2: 22c and 22d implemented, 22e and 22f next
+## Current state: v0.3.0 released (2026-12-23); v0.4.0 in progress: HTTP transport (task 22), PR 1 (22a + 22b) merged, PR 2 (22c-22f) implemented and in twin review, not pushed yet
 
-**Last session: 2026-12-24 (session 12: tasks 22c and 22d, v0.4.0 PR 2 part 1)**
+**Last session: 2026-12-24 (session 12: tasks 22c-22f, v0.4.0 PR 2)**
 
 ### Done this session
 - Tasks 22c and 22d implemented on `feat/22c-22d-http-transport` (not pushed yet):
@@ -29,6 +29,35 @@ _Updated at the end of every working session._
     keys, version pin, session cap 503, TLS (h2, http/1.1, TLS 1.1 refused), SIGTERM drain.
   - Checks: fmt, clippy `-D warnings`, all tests (lib 136), `cargo +1.89 check`,
     `cargo deny`, and all 5 stdio smoke suites (stdio unchanged).
+- Twin review of 22c/22d (round 1): decisions 1, 2, 6, 9, 11-17 agreed. 6 should-fix
+  findings and 4 nits, all verified and accepted, fixed in `f9616b4`:
+  - F1: HTTP/2 idle connections plus the global 1024 cap allowed an unauthenticated
+    lockout. Now 64 connections per client address (IPv4 or IPv6 /64; loopback and
+    trusted proxies exempt), a 60 s idle timeout that HTTP/2 pings do not reset, and a
+    refusal warning at most once a minute;
+  - F2: known-good callers no longer share the probe rate with unknown keys;
+  - F3: only a 401, or a locked account's 403 ("Authentication Failed"), evicts keys;
+  - F4/F5: list settings with no entries, and hosts or origins the gate cannot parse, are
+    startup errors;
+  - F6: tool permits are cancel-safe;
+  - XFF: a remote untrusted peer's own address is used (its header ignored); only an
+    unconfigured local proxy means "no client address"; failure limits key IPv6 by /64;
+  - nits: stale readiness answer instead of queueing, unreadable Host refused, audit logs
+    "unknown" for unknown tool names and adds `ip`, 401 body test compares bytes.
+- 22e (`fa723b6`): `tests/http.rs`, 13 tests through the real listener (rmcp's HTTP client
+  and raw requests): routes and Host/Origin, identical 401s with no probe, revoked keys,
+  plan and session isolation, elicitation accept and decline, body, session and rate
+  limits, the elicit pin, redirects, DNS targets (no packet sent; re-opened by an allow
+  rule), shutdown. Found that rmcp's `initialize` never negotiates 2026-07-28, so the pin is
+  checked through `server/discover`. Unit tests for `load_tls` and `is_auth_failure`.
+  `scripts/smoke_test_http.py` (users `ok` and `dummy`, DNS targets, TLS with a self-signed
+  certificate) passes live and runs in `smoke.yml` after the policy suite.
+- 22f: `docs/HTTP.md` (new), and SECURITY (shared-server items 10-17), CONFIGURATION (HTTP
+  table), TOOLS (`refused_by_policy`), DEVELOPMENT (module list, smoke suite), README and
+  CHANGELOG updated. The 401 hint names the HTTP key headers.
+- Checks on `fa723b6`: fmt, clippy, all tests (lib 147, http 13, other suites unchanged),
+  `cargo +1.89 check`, `cargo deny`, all 5 stdio smoke suites and the HTTP smoke suite live.
+- Twin review round 2 (fixes, tests, docs): in progress.
 
 ### Earlier (session 11: tasks 22a and 22b, v0.4.0 PR 1)
 - Tasks 22a and 22b implemented on `feat/22a-22b-owner-and-dns-policy` (v0.4.0 PR 1), with
@@ -261,9 +290,9 @@ _Updated at the end of every working session._
 ### Next steps
 1. Owner: create tag `v0.1.0` on commit `b88d355` (task 16c), so the changelog's 0.1.0 link works.
 2. Try the released binary in Claude Code or Claude Desktop with a real user (task 17).
-3. v0.4.0 PR 2: finish 22e (`tests/http.rs` end-to-end, `scripts/smoke_test_http.py`
-   and its `smoke.yml` step) and 22f (docs), then open the PR with the twin review record.
-   Then the stdio follow-ups (54, 55); task 53 when clients support it.
+3. v0.4.0 PR 2: apply the round 2 twin findings, then push `feat/22c-22d-http-transport`
+   and open the PR with the twin review record (when the owner asks). Then the v0.4.0
+   release, the stdio follow-ups (54, 55), and task 53 when clients support it.
 
 ### Decisions
 - Private repository `Forenxics/vinyldns-mcp`.
@@ -283,7 +312,10 @@ _Updated at the end of every working session._
   parameters for test hermeticity (the e2e parent lookup really reaches the root servers).
 
 ### Known limitations
-- The HTTP transport (task 22) is implemented but not released or documented yet (22e, 22f).
+- The HTTP transport (task 22) is implemented and documented but not released yet.
+  Sessions and plans are in memory per process, so it runs as one instance (or with users
+  pinned to an instance). Clients on protocol 2026-07-28 have no sessions, so their plans
+  belong to the user rather than to one client.
 - Plans live in memory and are lost when the server restarts. This is intended:
   a stale plan should not survive a restart.
 - No group management tools yet (task 21).
