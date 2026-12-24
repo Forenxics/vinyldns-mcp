@@ -370,3 +370,80 @@ pub fn harden() {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    fn files(dir: &Path, cert: &str, key: &str) -> TlsFiles {
+        TlsFiles {
+            cert: dir.join(cert),
+            key: dir.join(key),
+        }
+    }
+
+    /// Writes a self-signed certificate and key with openssl; None if it is
+    /// not installed.
+    fn self_signed(dir: &Path, name: &str) -> Option<(PathBuf, PathBuf)> {
+        let cert = dir.join(format!("{name}.crt"));
+        let key = dir.join(format!("{name}.key"));
+        let ok = Command::new("openssl")
+            .args([
+                "req",
+                "-x509",
+                "-newkey",
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:P-256",
+                "-nodes",
+                "-days",
+                "1",
+            ])
+            .args(["-subj", "/CN=localhost", "-keyout"])
+            .arg(&key)
+            .arg("-out")
+            .arg(&cert)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        ok.then_some((cert, key))
+    }
+
+    #[test]
+    fn tls_files_must_exist_hold_a_certificate_and_match() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let dir = std::env::temp_dir().join(format!("vinyldns-mcp-tls-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let err = |f: &TlsFiles| format!("{:#}", load_tls(f).err().expect("must fail"));
+
+        assert!(err(&files(&dir, "missing.crt", "missing.key")).contains("certificate chain"));
+        std::fs::write(dir.join("empty.crt"), "").unwrap();
+        assert!(err(&files(&dir, "empty.crt", "missing.key")).contains("holds no certificate"));
+
+        let Some((a_cert, a_key)) = self_signed(&dir, "a") else {
+            eprintln!("openssl not found; skipping the key pair checks");
+            return;
+        };
+        let (_, b_key) = self_signed(&dir, "b").unwrap();
+        assert!(
+            load_tls(&TlsFiles {
+                cert: a_cert.clone(),
+                key: a_key
+            })
+            .is_ok()
+        );
+        let mismatch = TlsFiles {
+            cert: a_cert.clone(),
+            key: b_key,
+        };
+        assert!(err(&mismatch).contains("do not form a valid pair"));
+        // A certificate where the key should be.
+        let swapped = TlsFiles {
+            cert: a_cert.clone(),
+            key: a_cert,
+        };
+        assert!(err(&swapped).contains("private key"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

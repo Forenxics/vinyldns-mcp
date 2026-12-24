@@ -46,6 +46,54 @@ seeing exactly what will change and approving it.**
    be abandoned. ACL rule removal resolves the exact stored rule, so the model
    cannot remove a different rule by accident.
 
+## Shared server (HTTP transport)
+
+With `VINYLDNS_MCP_TRANSPORT=http`, one server serves many users. The layers
+above still apply to each user, and these are added (details in
+[HTTP.md](HTTP.md)):
+
+10. **No server identity.** The server holds no VinylDNS keys. Every request
+    carries the caller's keys, which VinylDNS checks; the server signs each
+    VinylDNS call with them, and never sends the secret itself. A user can
+    do through the server only what they could do with their own keys.
+11. **Isolation between users.** Sessions and plans belong to the keys that
+    created them. Another user's session ID behaves exactly like an unknown
+    one (404), so session IDs cannot be probed. Plans cannot be seen,
+    confirmed or discarded from another session or by another user.
+12. **One answer for every authentication failure.** Missing, malformed,
+    rejected and locked-account credentials all get the same 401 body, so an
+    attacker learns nothing about which keys exist. Revoked keys stop
+    working at the next tool call that VinylDNS rejects.
+13. **Transport safety.** TLS 1.2 or 1.3 is required off loopback, along with
+    an explicit list of accepted Host values. A browser `Origin` is refused
+    unless listed, which blocks DNS rebinding against a loopback server.
+    Settings with typos or impossible combinations stop the server at
+    startup.
+14. **Limits for every shared resource.** Body size, sessions, request rate,
+    planned changes, concurrent tool calls, connections per client address,
+    idle connections, and failed key checks per key and per address are all
+    capped, so one user or an unauthenticated client cannot take the server
+    over.
+15. **DNS queries cannot be aimed.** The DNS tools refuse loopback,
+    link-local, cloud metadata, the server's own addresses and every port
+    but 53. Callers cannot choose nameservers unless the operator allows it,
+    and even then cannot reach private ranges.
+16. **Elicit pins the protocol.** With `elicit`, the server offers only MCP
+    protocols that have confirmation dialogs. `token` confirmation needs an
+    explicit `unsafe` opt-in.
+17. **Secrets stay out of memory dumps and logs.** Secrets are zeroized
+    after use, and the keys cache stores only a keyed hash of each pair.
+    Core dumps and, on Linux, ptrace attach are disabled. Audit lines carry
+    the access key, a session hash and the client address, never a secret or
+    a session ID.
+
+**Not protected against on a shared server:**
+
+- The operator. Whoever runs the server sees every user's secret on each
+  request.
+- A client sending keys over plain HTTP to a loopback server through a local
+  proxy that you did not list in `TRUSTED_PROXIES`.
+
 ## Recommendations
 
 - **Never auto-approve `confirm_change`** in your MCP client. Auto-approving
@@ -59,6 +107,9 @@ seeing exactly what will change and approving it.**
   accept environment variables, or a wrapper script that reads the key from
   your OS keychain.
 - Use `https://` for the API URL.
+- On a shared server, use `VINYLDNS_MCP_CONFIRMATION=elicit`, list your users'
+  keys in `VINYLDNS_MCP_HTTP_ALLOWED_ACCESS_KEYS`, and keep
+  `VINYLDNS_MCP_HTTP_DNS_CALLER_TARGETS` off unless users need it.
 
 ## What the server does not protect against
 

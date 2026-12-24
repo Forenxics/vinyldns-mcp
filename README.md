@@ -6,7 +6,7 @@ It lets an AI assistant such as Claude look up zones and records, audit
 changes, and make DNS changes through VinylDNS. Every change shows a preview
 first and needs your explicit confirmation before it is applied.
 
-- **Single static binary**, written in Rust with the official [`rmcp`](https://crates.io/crates/rmcp) SDK; talks MCP over stdio.
+- **Single static binary**, written in Rust with the official [`rmcp`](https://crates.io/crates/rmcp) SDK; talks MCP over stdio, or over HTTP to serve a team, with each user's own keys ([docs/HTTP.md](docs/HTTP.md)).
 - **Uses the normal VinylDNS REST API with your own access keys**, so VinylDNS ACLs, group ownership, approvals and audit history all still apply.
 - **Read-only by default.** Write tools are only registered when `VINYLDNS_MCP_ENABLE_WRITES=true`; zone management and batch review tools also need `VINYLDNS_MCP_ENABLE_ADMIN=true`.
 - **Two-step writes.** `plan_*` tools validate the input, look up current state, and return a preview plus a single-use token. `confirm_change` applies it. Where the client supports [elicitation](https://modelcontextprotocol.io/specification/2025-06-18/client/elicitation) (MCP protocol versions before 2026-07-28), the user is asked directly in a confirmation dialog.
@@ -126,6 +126,7 @@ for the threat model and recommended client settings.
 ## Documentation
 
 - [Configuration reference](docs/CONFIGURATION.md)
+- [HTTP transport](docs/HTTP.md): one server for a team, each user with their own keys
 - [Tool reference](docs/TOOLS.md)
 - [Security model](docs/SECURITY.md)
 - [Tool allowlist and write policy](docs/POLICY.md)

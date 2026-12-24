@@ -111,6 +111,20 @@ in DNS are not found; `plan_sync_zone` pulls those into VinylDNS. Values are
 compared in canonical form: lower-cased names with a trailing dot, canonical
 IPv6, TXT strings joined, hex digests lower-cased.
 
+**Refused targets (HTTP transport only).** On a shared server the DNS tools
+may only query some addresses; see [HTTP.md](HTTP.md#dns-checks-on-a-shared-server).
+A refused target is never sent a packet, and every refusal is marked
+`refused_by_policy`:
+
+- naming nameservers when callers may not (or naming more than 10) fails the
+  whole call with a tool error that starts `refused_by_policy:`;
+- a single refused nameserver shows `"status": "refused_by_policy"` in its
+  `nameservers` entry (`check_record_set_dns`, `check_zone_dns`), or
+  `"issue": "refused_by_policy"` (`check_delegations`), and the other
+  nameservers are still checked.
+
+Over stdio nothing is refused.
+
 ### `check_forward_reverse`
 
 | Parameters | `zone_id`, `name_filter?`, `max_record_sets?` (default 200, max 1000), `include_ok?` |

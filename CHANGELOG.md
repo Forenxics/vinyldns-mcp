@@ -7,8 +7,8 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
-- Streamable HTTP transport (task 22, PR 2; docs and end-to-end tests to follow), turned on
-  with `VINYLDNS_MCP_TRANSPORT=http`. Many MCP clients share one server, and each sends its
+- Streamable HTTP transport (task 22, PR 2), turned on with `VINYLDNS_MCP_TRANSPORT=http`.
+  See [docs/HTTP.md](docs/HTTP.md). Many MCP clients share one server, and each sends its
   own VinylDNS keys in `X-VinylDNS-Access-Key` and `X-VinylDNS-Secret-Key`, so VinylDNS
   enforces each user's own permissions. The server holds no credential of its own.
   - Listens on `127.0.0.1:8765` by default. Any other address needs TLS
@@ -17,14 +17,18 @@ All notable changes to this project are documented here. The format follows
     refused.
   - Keys are checked with VinylDNS once and then trusted for 60 s (configurable). Failed
     attempts are slowed per access key and limited per client address; every failure gets
-    the same 401. A 401 or 403 from VinylDNS later stops trusting the keys at once.
+    the same 401. An authentication failure from VinylDNS later (a 401, or the 403 of a
+    locked account) stops trusting the keys at once; permission denials do not.
   - Each session and each planned change belongs to the user who made it; to anyone else it
     does not exist. A session's plans are dropped when it ends.
   - Limits: 20 requests/s per user, 100 sessions (10 per user), 8 tool calls at once per
-    user (64 in total), fewer for the DNS check and `wait_for_change` tools, 1 MiB bodies.
+    user (64 in total), fewer for the DNS check and `wait_for_change` tools, 1 MiB bodies,
+    1024 connections (64 per client address), and idle connections close after 60 s.
   - `GET /healthz` (liveness) and `GET /healthz?ready` (VinylDNS reachable).
   - The DNS check tools use the outbound address policy, and callers cannot name their own
-    nameservers unless `VINYLDNS_MCP_HTTP_DNS_CALLER_TARGETS=true`.
+    nameservers unless `VINYLDNS_MCP_HTTP_DNS_CALLER_TARGETS=true`. Refusals are marked
+    `refused_by_policy`.
+  - Audit log lines (`vinyldns_mcp::audit`) for each tool call and each failed key check.
   - With `elicit` confirmation the server does not offer protocol version 2026-07-28, which
     has no elicitation. `token` confirmation with writes refuses to start unless
     `VINYLDNS_MCP_HTTP_ALLOW_TOKEN_CONFIRMATION=unsafe`.
@@ -32,10 +36,14 @@ All notable changes to this project are documented here. The format follows
     Ctrl-C drain requests for up to 10 s.
 - `VINYLDNS_MCP_DNS_ALLOWED_NETS`: address ranges the DNS check tools may query (enforced
   over HTTP).
+- `tests/http.rs` (the transport end to end on a loopback port) and
+  `scripts/smoke_test_http.py` (live, two quickstart users, DNS targets, TLS), now part of
+  the smoke workflow.
 
 ### Changed
 - Unknown `VINYLDNS_MCP_HTTP_*` variables, and HTTP settings on a stdio server, are now
   startup errors.
+- The hint for a 401 from VinylDNS also names the HTTP key headers.
 - Groundwork for the HTTP transport (task 22, PR 1 of 2). stdio behaves exactly as before.
   - Every planned change now has an owner. Only its owner can list, confirm or discard it;
     to anyone else it does not exist. stdio has one owner and keeps its limit of 100 plans.

@@ -38,9 +38,9 @@ impl ApiError {
     /// A short hint for the model on how to recover from common failures.
     pub fn hint(&self) -> Option<&'static str> {
         match self.status()?.as_u16() {
-            401 => {
-                Some("The access key / secret key were rejected. Check VINYLDNS_ACCESS_KEY and VINYLDNS_SECRET_KEY.")
-            }
+            401 => Some(
+                "The access key / secret key were rejected. Check VINYLDNS_ACCESS_KEY and VINYLDNS_SECRET_KEY (stdio), or the X-VinylDNS-Access-Key and X-VinylDNS-Secret-Key headers (HTTP).",
+            ),
             403 => Some(
                 "VinylDNS refused the action: either the user lacks permission (zone admin group, ACL rule, or support/super user role), or it is not allowed right now (e.g. a sync shortly after the last one). The message says which.",
             ),
@@ -65,8 +65,9 @@ pub enum Redirects {
     Refuse,
 }
 
-/// Called when VinylDNS answers 401 or 403, so a shared server can stop
-/// trusting the credentials that were used.
+/// Called when VinylDNS reports an authentication failure (see
+/// [`is_auth_failure`]), so a shared server can stop trusting the
+/// credentials that were used.
 #[derive(Clone)]
 pub struct AuthFailureHook(Arc<dyn Fn() + Send + Sync>);
 
@@ -138,7 +139,7 @@ impl VinylDnsClient {
         }
     }
 
-    /// Runs `hook` whenever VinylDNS answers 401 or 403.
+    /// Runs `hook` whenever VinylDNS reports an authentication failure.
     pub fn with_auth_failure_hook(mut self, hook: AuthFailureHook) -> Self {
         self.on_auth_failure = Some(hook);
         self
@@ -275,6 +276,17 @@ fn error_message(body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_authentication_failures_count() {
+        use reqwest::StatusCode as S;
+        assert!(is_auth_failure(S::UNAUTHORIZED, ""));
+        assert!(is_auth_failure(S::FORBIDDEN, "Authentication Failed: account locked"));
+        assert!(is_auth_failure(S::FORBIDDEN, "  Authentication Failed"));
+        assert!(!is_auth_failure(S::FORBIDDEN, "User does not have access to zone"));
+        assert!(!is_auth_failure(S::FORBIDDEN, ""));
+        assert!(!is_auth_failure(S::NOT_FOUND, "Authentication Failed"));
+    }
 
     #[test]
     fn extracts_error_lists() {
