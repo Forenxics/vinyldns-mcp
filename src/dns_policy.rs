@@ -150,6 +150,47 @@ impl NetRule {
     }
 }
 
+/// A plain address range (no port), e.g. for `VINYLDNS_MCP_HTTP_TRUSTED_PROXIES`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cidr {
+    network: IpAddr,
+    prefix: u8,
+}
+
+impl Cidr {
+    /// Parses `cidr` or a bare address. Host bits below the prefix are rejected.
+    pub fn parse(spec: &str) -> Result<Self, String> {
+        let spec = spec.trim();
+        let bad = || format!("'{spec}' is not a CIDR range");
+        let (addr, prefix) = match spec.split_once('/') {
+            Some((a, p)) => (a, Some(p.parse::<u8>().map_err(|_| bad())?)),
+            None => (spec, None),
+        };
+        let written: IpAddr = addr.parse().map_err(|_| bad())?;
+        let max = if written.is_ipv4() { 32 } else { 128 };
+        let prefix = prefix.unwrap_or(max);
+        if prefix > max {
+            return Err(bad());
+        }
+        if mask_net(written, prefix) != written {
+            return Err(format!("'{spec}' has host bits set below the /{prefix} prefix"));
+        }
+        Ok(Self {
+            network: written,
+            prefix,
+        })
+    }
+
+    /// Whether `ip` is in the range. IPv4-mapped addresses match IPv4 ranges.
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        let ip = match ip {
+            IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
+            v4 => v4,
+        };
+        in_net(ip, self.network, self.prefix)
+    }
+}
+
 /// Settings of a restricted policy.
 #[derive(Debug, Clone, Default)]
 pub struct Restricted {
@@ -514,6 +555,23 @@ mod tests {
         let p = restricted(true, &["10.1.0.0/16"]);
         assert!(p.admit(sa("10.1.2.3:53"), Origin::Caller).is_ok());
         assert!(p.admit(sa("10.2.0.1:53"), Origin::Caller).is_err());
+    }
+
+    #[test]
+    fn cidr_parsing_and_matching() {
+        let c = Cidr::parse("10.0.0.0/8").unwrap();
+        assert!(c.contains("10.1.2.3".parse().unwrap()));
+        assert!(c.contains("::ffff:10.1.2.3".parse().unwrap()));
+        assert!(!c.contains("11.0.0.1".parse().unwrap()));
+        assert!(Cidr::parse("192.0.2.1").unwrap().contains("192.0.2.1".parse().unwrap()));
+        assert!(
+            Cidr::parse("2001:db8::/32")
+                .unwrap()
+                .contains("2001:db8::5".parse().unwrap())
+        );
+        for bad in ["10.0.0.1/8", "10.0.0.0/33", "x", "10.0.0.0/8:53"] {
+            assert!(Cidr::parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

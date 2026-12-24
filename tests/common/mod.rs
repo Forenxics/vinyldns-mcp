@@ -78,8 +78,10 @@ impl ClientHandler for NewProtocolClient {
 pub fn config(api: &MockServer, enable_writes: bool, confirmation: ConfirmationMode) -> Config {
     Config {
         api_url: Url::parse(&api.uri()).unwrap(),
-        access_key: "testAccessKey".into(),
-        secret_key: "testSecretKey".into(),
+        transport: vinyldns_mcp::config::Transport::Stdio,
+        http: None,
+        access_key: Some("testAccessKey".into()),
+        secret_key: Some("testSecretKey".into()),
         signing_region: "us-east-1".into(),
         signing_service: "VinylDNS".into(),
         http_timeout: Duration::from_secs(5),
@@ -92,6 +94,7 @@ pub fn config(api: &MockServer, enable_writes: bool, confirmation: ConfirmationM
         tools: None,
         policy_file: None,
         policy: Default::default(),
+        dns_allowed_nets: Vec::new(),
     }
 }
 

@@ -1,5 +1,7 @@
 //! Minimal signed HTTP client for the VinylDNS REST API.
 
+use std::sync::Arc;
+
 use reqwest::{Method, StatusCode};
 use serde_json::Value;
 use thiserror::Error;
@@ -63,24 +65,49 @@ pub enum Redirects {
     Refuse,
 }
 
+/// Called when VinylDNS answers 401 or 403, so a shared server can stop
+/// trusting the credentials that were used.
+#[derive(Clone)]
+pub struct AuthFailureHook(Arc<dyn Fn() + Send + Sync>);
+
+impl AuthFailureHook {
+    pub fn new(f: impl Fn() + Send + Sync + 'static) -> Self {
+        Self(Arc::new(f))
+    }
+}
+
+impl std::fmt::Debug for AuthFailureHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AuthFailureHook")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct VinylDnsClient {
     http: reqwest::Client,
     base: Url,
     /// `None`: an unauthenticated template client that refuses to send.
     signer: Option<Signer>,
+    on_auth_failure: Option<AuthFailureHook>,
 }
 
 impl VinylDnsClient {
-    /// A client signing with the configured keys, following redirects.
+    /// A client signing with the configured keys (stdio), following
+    /// redirects. Without configured keys (HTTP mode) it has no credentials
+    /// and refuses redirects.
     pub fn new(config: &Config) -> Result<Self, reqwest::Error> {
-        let signer = Signer::new(
-            &config.access_key,
-            &config.secret_key,
-            &config.signing_region,
-            &config.signing_service,
-        );
-        Self::build(config, Redirects::Follow, Some(signer))
+        match (&config.access_key, &config.secret_key) {
+            (Some(access), Some(secret)) => {
+                let signer = Signer::new(access, secret, &config.signing_region, &config.signing_service);
+                Self::build(config, Redirects::Follow, Some(signer))
+            }
+            _ => Self::build(config, Redirects::Refuse, None),
+        }
+    }
+
+    /// A signer for other credentials with this configuration's scope.
+    pub fn signer_for(config: &Config, access_key: &str, secret_key: &str) -> Signer {
+        Signer::new(access_key, secret_key, &config.signing_region, &config.signing_service)
     }
 
     /// A client with an explicit redirect setting and, optionally, no
@@ -96,6 +123,7 @@ impl VinylDnsClient {
             http: builder.build()?,
             base: config.api_url.clone(),
             signer,
+            on_auth_failure: None,
         })
     }
 
@@ -106,7 +134,21 @@ impl VinylDnsClient {
             http: self.http.clone(),
             base: self.base.clone(),
             signer: Some(signer),
+            on_auth_failure: None,
         }
+    }
+
+    /// Runs `hook` whenever VinylDNS answers 401 or 403.
+    pub fn with_auth_failure_hook(mut self, hook: AuthFailureHook) -> Self {
+        self.on_auth_failure = Some(hook);
+        self
+    }
+
+    /// Unsigned `GET /status`, for readiness checks: the HTTP status, or the
+    /// transport error. The endpoint needs no credentials.
+    pub async fn status_unsigned(&self) -> Result<StatusCode, ApiError> {
+        let resp = self.http.get(self.url("status", &[])).send().await?;
+        Ok(resp.status())
     }
 
     pub async fn get(&self, path: &str, query: &Query<'_>) -> Result<Value, ApiError> {
@@ -178,6 +220,11 @@ impl VinylDnsClient {
         let status = resp.status();
         let text = resp.text().await?;
 
+        if matches!(status.as_u16(), 401 | 403)
+            && let Some(hook) = &self.on_auth_failure
+        {
+            (hook.0)();
+        }
         if !status.is_success() {
             return Err(ApiError::Status {
                 status,

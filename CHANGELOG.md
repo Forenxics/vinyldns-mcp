@@ -6,7 +6,36 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Streamable HTTP transport (task 22, PR 2; docs and end-to-end tests to follow), turned on
+  with `VINYLDNS_MCP_TRANSPORT=http`. Many MCP clients share one server, and each sends its
+  own VinylDNS keys in `X-VinylDNS-Access-Key` and `X-VinylDNS-Secret-Key`, so VinylDNS
+  enforces each user's own permissions. The server holds no credential of its own.
+  - Listens on `127.0.0.1:8765` by default. Any other address needs TLS
+    (`VINYLDNS_MCP_HTTP_TLS_CERT`/`_TLS_KEY`, TLS 1.2+, HTTP/2 and HTTP/1.1) and a list of
+    accepted host names. Requests with an unknown `Host` or any `Origin` not listed are
+    refused.
+  - Keys are checked with VinylDNS once and then trusted for 60 s (configurable). Failed
+    attempts are slowed per access key and limited per client address; every failure gets
+    the same 401. A 401 or 403 from VinylDNS later stops trusting the keys at once.
+  - Each session and each planned change belongs to the user who made it; to anyone else it
+    does not exist. A session's plans are dropped when it ends.
+  - Limits: 20 requests/s per user, 100 sessions (10 per user), 8 tool calls at once per
+    user (64 in total), fewer for the DNS check and `wait_for_change` tools, 1 MiB bodies.
+  - `GET /healthz` (liveness) and `GET /healthz?ready` (VinylDNS reachable).
+  - The DNS check tools use the outbound address policy, and callers cannot name their own
+    nameservers unless `VINYLDNS_MCP_HTTP_DNS_CALLER_TARGETS=true`.
+  - With `elicit` confirmation the server does not offer protocol version 2026-07-28, which
+    has no elicitation. `token` confirmation with writes refuses to start unless
+    `VINYLDNS_MCP_HTTP_ALLOW_TOKEN_CONFIRMATION=unsafe`.
+  - Core dumps are disabled, and on Linux the process is marked non-dumpable. SIGTERM and
+    Ctrl-C drain requests for up to 10 s.
+- `VINYLDNS_MCP_DNS_ALLOWED_NETS`: address ranges the DNS check tools may query (enforced
+  over HTTP).
+
 ### Changed
+- Unknown `VINYLDNS_MCP_HTTP_*` variables, and HTTP settings on a stdio server, are now
+  startup errors.
 - Groundwork for the HTTP transport (task 22, PR 1 of 2). stdio behaves exactly as before.
   - Every planned change now has an owner. Only its owner can list, confirm or discard it;
     to anyone else it does not exist. stdio has one owner and keeps its limit of 100 plans.
