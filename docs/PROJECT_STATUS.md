@@ -2,7 +2,7 @@
 
 _Updated at the end of every working session._
 
-## Current state: v0.3.0 released (2026-12-23); v0.4.0 in progress: HTTP transport (task 22), PR 1 (22a + 22b) merged, PR 2 (22c-22f) complete and twin-reviewed, not pushed yet
+## Current state: v0.3.0 released (2026-12-23); v0.4.0 in progress: HTTP transport (task 22), PR 1 (22a + 22b) merged, PR 2 (22c-22f) merged as PR #21 on 2026-12-28; task 22 complete, v0.4.0 ready to release
 
 **Last session: 2026-12-24 (session 12: tasks 22c-22f, v0.4.0 PR 2)**
 
@@ -84,6 +84,9 @@ _Updated at the end of every working session._
     total cap and a `Notify` instead of polling; tracked below as possible follow-ups.
 - Final checks: fmt, clippy, all tests (lib 149, http 14), `cargo +1.89 check`, `cargo deny`,
   HTTP and stdio smoke suites live.
+- PR #21 opened 2026-12-27 and merged 2026-12-28 at the owner's request. All 7 CI checks were
+  green on the head, including macOS (a runner was available this time) and the new HTTP
+  step of the live smoke workflow.
 
 ### Earlier (session 11: tasks 22a and 22b, v0.4.0 PR 1)
 - Tasks 22a and 22b implemented on `feat/22a-22b-owner-and-dns-policy` (v0.4.0 PR 1), with
@@ -316,8 +319,8 @@ _Updated at the end of every working session._
 ### Next steps
 1. Owner: create tag `v0.1.0` on commit `b88d355` (task 16c), so the changelog's 0.1.0 link works.
 2. Try the released binary in Claude Code or Claude Desktop with a real user (task 17).
-3. v0.4.0 PR 2: push `feat/22c-22d-http-transport` and open the PR with the twin review
-   record (when the owner asks). Then the v0.4.0
+3. Release v0.4.0 (the HTTP transport): version bump and changelog section, then the owner
+   pushes the tag. Then the v0.4.0
    release, the stdio follow-ups (54, 55), and task 53 when clients support it.
 
 ### Decisions
@@ -338,7 +341,7 @@ _Updated at the end of every working session._
   parameters for test hermeticity (the e2e parent lookup really reaches the root servers).
 
 ### Known limitations
-- The HTTP transport (task 22) is implemented and documented but not released yet.
+- The HTTP transport (task 22) is merged but not released yet (v0.4.0).
   Sessions and plans are in memory per process, so it runs as one instance (or with users
   pinned to an instance). Clients on protocol 2026-07-28 have no sessions, so their plans
   belong to the user rather than to one client.
