@@ -2,7 +2,7 @@
 
 _Updated at the end of every working session._
 
-## Current state: v0.3.0 released (2026-12-23); v0.4.0 in progress: HTTP transport (task 22), PR 1 (22a + 22b) merged, PR 2 (22c-22f) merged as PR #21 on 2026-12-28; task 22 complete, v0.4.0 ready to release
+## Current state: v0.3.0 released (2026-12-23); v0.4.0 in progress: HTTP transport (task 22), PR 1 (22a + 22b) merged, PR 2 (22c-22f) merged as PR #21 on 2026-12-28; task 22 complete; v0.4.0 release PR open (2026-12-28)
 
 **Last session: 2026-12-24 (session 12: tasks 22c-22f, v0.4.0 PR 2)**
 
@@ -319,8 +319,8 @@ _Updated at the end of every working session._
 ### Next steps
 1. Owner: create tag `v0.1.0` on commit `b88d355` (task 16c), so the changelog's 0.1.0 link works.
 2. Try the released binary in Claude Code or Claude Desktop with a real user (task 17).
-3. Release v0.4.0 (the HTTP transport): version bump and changelog section, then the owner
-   pushes the tag. Then the v0.4.0
+3. Release v0.4.0: merge the release PR, then the owner runs **Actions → Release → Run
+   workflow** with `v0.4.0` (task 59). Then the v0.4.0
    release, the stdio follow-ups (54, 55), and task 53 when clients support it.
 
 ### Decisions
