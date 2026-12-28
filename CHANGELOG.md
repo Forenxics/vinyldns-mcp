@@ -6,8 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-28
+
+An HTTP transport, so one server can serve a team with each user's own VinylDNS keys,
+with per-user isolation, in-process TLS, limits and a DNS outbound address policy.
+
 ### Added
-- Streamable HTTP transport (task 22, PR 2), turned on with `VINYLDNS_MCP_TRANSPORT=http`.
+- Streamable HTTP transport (task 22), turned on with `VINYLDNS_MCP_TRANSPORT=http`.
   See [docs/HTTP.md](docs/HTTP.md). Many MCP clients share one server, and each sends its
   own VinylDNS keys in `X-VinylDNS-Access-Key` and `X-VinylDNS-Secret-Key`, so VinylDNS
   enforces each user's own permissions. The server holds no credential of its own.
@@ -47,10 +52,10 @@ All notable changes to this project are documented here. The format follows
 - Unknown `VINYLDNS_MCP_HTTP_*` variables, and HTTP settings on a stdio server, are now
   startup errors.
 - The hint for a 401 from VinylDNS also names the HTTP key headers.
-- Groundwork for the HTTP transport (task 22, PR 1 of 2). stdio behaves exactly as before.
+- Groundwork for the HTTP transport. stdio behaves exactly as before.
   - Every planned change now has an owner. Only its owner can list, confirm or discard it;
     to anyone else it does not exist. stdio has one owner and keeps its limit of 100 plans.
-    A shared server will limit plans to 20 per owner (a user in one session) and 1000 in
+    The HTTP transport limits plans to 20 per owner (a user in one session) and 1000 in
     total.
   - The request signer keeps the secret key, and the signing keys and HMAC states derived
     from it, in memory that is wiped when dropped. This matters for per-request keys on a
@@ -58,9 +63,9 @@ All notable changes to this project are documented here. The format follows
   - The VinylDNS client can sign with a caller's own keys, can refuse redirects, and can be
     created without credentials (it then sends nothing).
   - The DNS check tools send queries only to addresses an outbound address policy has
-    admitted, enforced by the type system. stdio admits everything, as before. A shared
-    server will refuse loopback, link-local, cloud metadata, multicast, reserved and its
-    own addresses (also in IPv4-mapped, NAT64 and 6to4 form), allow only port 53, and turn
+    admitted, enforced by the type system. stdio admits everything, as before. The HTTP
+    transport refuses loopback, link-local, cloud metadata, multicast, reserved and its
+    own addresses (also in IPv4-mapped, NAT64 and 6to4 form), allows only port 53, and turns
     off caller-supplied nameservers by default. Operator allow rules can widen this; only
     a rule inside a denied range (such as `127.0.0.1/32:19001`) re-opens it. A refused
     address shows up as `refused_by_policy`, and no packet is sent to it.
@@ -232,7 +237,8 @@ First release with prebuilt binaries.
 - Unit tests, end-to-end MCP tests with a mocked VinylDNS, and a live smoke-test script.
 - Documentation: README, configuration, tools, security model, development guide.
 
-[Unreleased]: https://github.com/forenxics/vinyldns-mcp/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/forenxics/vinyldns-mcp/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/forenxics/vinyldns-mcp/releases/tag/v0.4.0
 [0.3.0]: https://github.com/forenxics/vinyldns-mcp/releases/tag/v0.3.0
 [0.2.0]: https://github.com/forenxics/vinyldns-mcp/releases/tag/v0.2.0
 [0.1.0]: https://github.com/forenxics/vinyldns-mcp/releases/tag/v0.1.0

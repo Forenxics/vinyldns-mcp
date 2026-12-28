@@ -33,6 +33,7 @@ When a task finishes, its stage is set to **Completed** and the date is recorded
 | 2026-12-24 | Tasks 22e and 22f implemented: `tests/http.rs` (13 end-to-end tests), `scripts/smoke_test_http.py` in `smoke.yml` (passes live), `docs/HTTP.md` and doc updates; twin review round 2 |
 | 2026-12-24 | Twin review round 2: 5 should-fix findings and 5 nits, all accepted and fixed (stalled-connection timeout, Content-Length kept, proxy docs and warning, doc corrections, more tests); a new trace-log test found rmcp logging raw session IDs at info, so `rmcp=warn` is now forced over HTTP |
 | 2026-12-28 | PR #21 merged (tasks 22c-22f, v0.4.0 PR 2): all 7 CI checks green, including macOS and the new live HTTP smoke suite. Task 22 is complete; v0.4.0 is ready to release |
+| 2026-12-28 | v0.4.0 release prepared (version, changelog section, README status); task 59 |
 
 ## Tasks
 
@@ -110,3 +111,4 @@ When a task finishes, its stage is set to **Completed** and the date is recorded
 | 56 | OAuth mode for the HTTP transport (design B: OAuth 2.1 resource server and self-enrolment key vault), built on task 22's seams, with the review's conditions | Waiting (after task 22; release not set) | |
 | 57 | Release v0.3.0 (tasks 26-33, 52) | Completed | 2026-12-23 |
 | 58 | Optional: release workflow resilience: publish the Linux and Windows builds when macOS runners are unavailable, and add the macOS archives later (the workflow can already upload to an existing release) | Waiting (proposed 2026-12-23, after macOS runner shortages on PR #14 and the v0.3.0 release) | |
+| 59 | Release v0.4.0 (task 22, the HTTP transport) | In progress (release PR; the owner starts the Release workflow after merge) | 2026-12-28 |
