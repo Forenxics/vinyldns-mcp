@@ -28,6 +28,10 @@ When a task finishes, its stage is set to **Completed** and the date is recorded
 | 2026-12-23 | **v0.3.0 released**: 5 prebuilt binaries and `SHA256SUMS.txt`, tag on `d6f9e8b`. The first release run failed before publishing because GitHub had no macOS runner (nothing was published); the owner re-ran the failed jobs and the second attempt passed |
 | 2026-12-23 | Tasks 22a and 22b implemented (v0.4.0 PR 1): plan ownership and limits, zeroized signer, per-caller client, DNS outbound address policy; stdio unchanged |
 | 2026-12-23 | PR #19 merged (tasks 22a, 22b). 6 of 7 checks green; the macOS job never got a hosted runner (0 steps) and could not be re-run from the session, so the owner chose to merge |
+| 2026-12-24 | Tasks 22c and 22d implemented (v0.4.0 PR 2, part 1): HTTP configuration, listener with TLS, key gate, session ownership, limits, health routes, hardening; checked live against the quickstart; twin review next |
+| 2026-12-24 | Twin review of 22c/22d: 6 should-fix findings and 4 nits, all accepted and fixed (per-client connection cap and idle timeout, probe rate, auth-failure eviction, cancel-safe permits, list validation, XFF rule) |
+| 2026-12-24 | Tasks 22e and 22f implemented: `tests/http.rs` (13 end-to-end tests), `scripts/smoke_test_http.py` in `smoke.yml` (passes live), `docs/HTTP.md` and doc updates; twin review round 2 |
+| 2026-12-24 | Twin review round 2: 5 should-fix findings and 5 nits, all accepted and fixed (stalled-connection timeout, Content-Length kept, proxy docs and warning, doc corrections, more tests); a new trace-log test found rmcp logging raw session IDs at info, so `rmcp=warn` is now forced over HTTP |
 
 ## Tasks
 
@@ -64,10 +68,10 @@ When a task finishes, its stage is set to **Completed** and the date is recorded
 | 22 | v0.4.0: streamable HTTP transport for shared/remote deployment, each user sending their own VinylDNS keys ([design](design/http-transport/design-final.md)) | Started (design approved 2026-12-22; moved from v0.3.0 to v0.4.0 on 2026-12-22) | |
 | 22a | v0.4.0, PR 1: refactor with stdio unchanged: zeroized signer, per-caller VinylDNS client, plan store owned by `PrincipalId`/`Owner` with per-owner caps | Completed (PR #19) | 2026-12-23 |
 | 22b | v0.4.0, PR 1: DNS outbound address policy (type-enforced `Target`, port 53, always-deny set, caller targets off over HTTP, strict mode) | Completed (PR #19) | 2026-12-23 |
-| 22c | v0.4.0, PR 2: HTTP configuration and startup rules (`VINYLDNS_MCP_TRANSPORT`, `VINYLDNS_MCP_HTTP_*`) | Waiting | |
-| 22d | v0.4.0, PR 2: HTTP listener with in-process TLS, key gate, session and plan isolation, limits, health routes, hardening | Waiting | |
-| 22e | v0.4.0, PR 2: in-process HTTP e2e tests and a live two-user smoke test in `smoke.yml` | Waiting | |
-| 22f | v0.4.0, PR 2: docs (`docs/HTTP.md`, SECURITY, CONFIGURATION, README, TOOLS, DEVELOPMENT, CHANGELOG) | Waiting | |
+| 22c | v0.4.0, PR 2: HTTP configuration and startup rules (`VINYLDNS_MCP_TRANSPORT`, `VINYLDNS_MCP_HTTP_*`) | Completed (not pushed; PR when the owner asks) | 2026-12-24 |
+| 22d | v0.4.0, PR 2: HTTP listener with in-process TLS, key gate, session and plan isolation, limits, health routes, hardening | Completed (not pushed; PR when the owner asks) | 2026-12-24 |
+| 22e | v0.4.0, PR 2: in-process HTTP e2e tests (`tests/http.rs`) and a live two-user smoke test in `smoke.yml` | Completed (not pushed; PR when the owner asks) | 2026-12-24 |
+| 22f | v0.4.0, PR 2: docs (`docs/HTTP.md`, SECURITY, CONFIGURATION, README, TOOLS, DEVELOPMENT, CHANGELOG) | Completed (not pushed; PR when the owner asks) | 2026-12-24 |
 | 23 | v0.2.0: live DNS cross-check tool (compare VinylDNS data with what resolvers return) | Completed | 2026-10-08 |
 | 23a | Prefer IPv4 nameserver addresses (found while testing: IPv6-first failed on IPv4-only hosts) | Completed | 2026-10-08 |
 | 24 | Optional: publish to crates.io and MCP registries | Waiting | |

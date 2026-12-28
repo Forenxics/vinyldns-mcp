@@ -2,11 +2,90 @@
 
 _Updated at the end of every working session._
 
-## Current state: v0.3.0 released (2026-12-23); v0.4.0 in progress: HTTP transport (task 22), PR 1 (22a + 22b) merged, PR 2 (22c-22f) next
+## Current state: v0.3.0 released (2026-12-23); v0.4.0 in progress: HTTP transport (task 22), PR 1 (22a + 22b) merged, PR 2 (22c-22f) complete and twin-reviewed, not pushed yet
 
-**Last session: 2026-12-23 (session 11: tasks 22a and 22b, v0.4.0 PR 1)**
+**Last session: 2026-12-24 (session 12: tasks 22c-22f, v0.4.0 PR 2)**
 
 ### Done this session
+- Tasks 22c and 22d implemented on `feat/22c-22d-http-transport` (not pushed yet):
+  - 22c: `Transport` and `HttpConfig` in `src/config.rs` with every setting and startup
+    rule of design §6 (TLS required off loopback, allowed hosts required off loopback, no
+    server keys in HTTP mode, `https` API URL unless loopback, `token` confirmation with
+    writes only with `=unsafe`, bounded numbers, HTTP settings refused on stdio, unknown
+    `VINYLDNS_MCP_HTTP_*` refused). `--help` lists them. 14 new config tests.
+  - 22d: new `src/http/` (`mod`, `gate`, `keys`, `limits`, `sessions`, `handler`):
+    hyper-util listener with in-process rustls (TLS 1.2+, h2 and http/1.1), `/mcp`,
+    `/healthz`, `/healthz?ready`, 404 for everything else; Host/Origin checks on every
+    route; the keys gate (generic 401, 400 on Bearer plus keys, validation cache,
+    known-good set, failure limiter per access key, per address and global, single-flight
+    probes); 20 req/s per user; session ownership bound inside the session manager;
+    session caps with 503; plans purged when a session ends; per-caller handler with tool
+    permits and the `elicit` version pin; graceful shutdown; core dumps off. New
+    dependencies: hyper, hyper-util, http, http-body, http-body-util, bytes, tokio-rustls
+    (aws-lc-rs, already used by reqwest), rustls-pki-types, tokio-util, tower-service,
+    rustix (unix); MSRV 1.89 and `cargo deny` OK.
+  - Live check against the quickstart with curl: health, 404, Host/Origin 403, 401s, 400,
+    tool calls signed with the caller's keys, another user's session 404, DELETE needs
+    keys, version pin, session cap 503, TLS (h2, http/1.1, TLS 1.1 refused), SIGTERM drain.
+  - Checks: fmt, clippy `-D warnings`, all tests (lib 136), `cargo +1.89 check`,
+    `cargo deny`, and all 5 stdio smoke suites (stdio unchanged).
+- Twin review of 22c/22d (round 1): decisions 1, 2, 6, 9, 11-17 agreed. 6 should-fix
+  findings and 4 nits, all verified and accepted, fixed in `f9616b4`:
+  - F1: HTTP/2 idle connections plus the global 1024 cap allowed an unauthenticated
+    lockout. Now 64 connections per client address (IPv4 or IPv6 /64; loopback and
+    trusted proxies exempt), a 60 s idle timeout that HTTP/2 pings do not reset, and a
+    refusal warning at most once a minute;
+  - F2: known-good callers no longer share the probe rate with unknown keys;
+  - F3: only a 401, or a locked account's 403 ("Authentication Failed"), evicts keys;
+  - F4/F5: list settings with no entries, and hosts or origins the gate cannot parse, are
+    startup errors;
+  - F6: tool permits are cancel-safe;
+  - XFF: a remote untrusted peer's own address is used (its header ignored); only an
+    unconfigured local proxy means "no client address"; failure limits key IPv6 by /64;
+  - nits: stale readiness answer instead of queueing, unreadable Host refused, audit logs
+    "unknown" for unknown tool names and adds `ip`, 401 body test compares bytes.
+- 22e (`fa723b6`): `tests/http.rs`, 13 tests through the real listener (rmcp's HTTP client
+  and raw requests): routes and Host/Origin, identical 401s with no probe, revoked keys,
+  plan and session isolation, elicitation accept and decline, body, session and rate
+  limits, the elicit pin, redirects, DNS targets (no packet sent; re-opened by an allow
+  rule), shutdown. Found that rmcp's `initialize` never negotiates 2026-07-28, so the pin is
+  checked through `server/discover`. Unit tests for `load_tls` and `is_auth_failure`.
+  `scripts/smoke_test_http.py` (users `ok` and `dummy`, DNS targets, TLS with a self-signed
+  certificate) passes live and runs in `smoke.yml` after the policy suite.
+- 22f: `docs/HTTP.md` (new), and SECURITY (shared-server items 10-17), CONFIGURATION (HTTP
+  table), TOOLS (`refused_by_policy`), DEVELOPMENT (module list, smoke suite), README and
+  CHANGELOG updated. The 401 hint names the HTTP key headers.
+- Checks on `fa723b6`: fmt, clippy, all tests (lib 147, http 13, other suites unchanged),
+  `cargo +1.89 check`, `cargo deny`, all 5 stdio smoke suites and the HTTP smoke suite live.
+- Twin review round 2 (of `f9616b4` and `fa723b6`): decisions 2, 3 and 6 agreed (the
+  sessionless 2026-07-28 behaviour is not a hole: plans are shared only between clients
+  with the same keys, and elicit mode refuses that protocol); 1 and 4 improved; 5
+  disagreed on six doc points. No blocking findings. 5 should-fix findings and 5 nits, all
+  verified and accepted, none disputed:
+  - S1: a client that never opens its HTTP/2 flow-control window (or never reads on
+    HTTP/1.1) kept a connection busy forever, and the wait after a graceful close had no
+    bound. Now progress is recorded per body frame, a connection whose requests send
+    nothing for 5 minutes is closed, and the close is bounded by the 10 s drain;
+  - S2 (confirmed with curl): the body wrapper dropped size hints, so every response was
+    chunked. A small `Body` wrapper now passes them through (Content-Length is back);
+  - S3: reverse-proxy guidance per deployment shape, and a once-a-minute warning when an
+    untrusted remote peer sends `X-Forwarded-For`;
+  - S4: doc corrections (event stream lifetime, log field rendering, per-key slow-down
+    rather than 429, HTTP/1.1 idle time, revocation timing);
+  - S5: tests for shutdown with an open event stream (awaits `run`), T-9 (trace log holds
+    no secret, signature, session ID or token), T-2 (no session created), and stronger
+    rate-limit and protocol-pin assertions;
+  - nits: the key probe uses `is_auth_failure` (a firewall's 403 is not a key failure),
+    connections still open after the drain are aborted, absent audit fields are left out,
+    `raw()` marks unread bodies, the idle unit test asserts the full limit.
+  - The T-9 test found that rmcp logs raw session IDs at info. Over HTTP, `rmcp=warn` is now
+    added to any `VINYLDNS_MCP_LOG` that does not name rmcp.
+  - Not taken: the twin's optional ideas of evicting the longest-idle connection at the
+    total cap and a `Notify` instead of polling; tracked below as possible follow-ups.
+- Final checks: fmt, clippy, all tests (lib 149, http 14), `cargo +1.89 check`, `cargo deny`,
+  HTTP and stdio smoke suites live.
+
+### Earlier (session 11: tasks 22a and 22b, v0.4.0 PR 1)
 - Tasks 22a and 22b implemented on `feat/22a-22b-owner-and-dns-policy` (v0.4.0 PR 1), with
   no stdio behaviour change:
   - 22a: plans carry an `Owner` (`PrincipalId` + session); non-owners get the same "not found"
@@ -237,9 +316,9 @@ _Updated at the end of every working session._
 ### Next steps
 1. Owner: create tag `v0.1.0` on commit `b88d355` (task 16c), so the changelog's 0.1.0 link works.
 2. Try the released binary in Claude Code or Claude Desktop with a real user (task 17).
-3. v0.4.0: PR 2 (22c-22f: configuration, the listener, tests, docs) with its own twin
-   review. (The owner kept the plan cap per user and session, as designed.) Then the
-   stdio follow-ups (54, 55); task 53 when clients support it.
+3. v0.4.0 PR 2: push `feat/22c-22d-http-transport` and open the PR with the twin review
+   record (when the owner asks). Then the v0.4.0
+   release, the stdio follow-ups (54, 55), and task 53 when clients support it.
 
 ### Decisions
 - Private repository `Forenxics/vinyldns-mcp`.
@@ -259,7 +338,13 @@ _Updated at the end of every working session._
   parameters for test hermeticity (the e2e parent lookup really reaches the root servers).
 
 ### Known limitations
-- stdio transport only (one user per process); HTTP transport planned for v0.4.0 (task 22).
+- The HTTP transport (task 22) is implemented and documented but not released yet.
+  Sessions and plans are in memory per process, so it runs as one instance (or with users
+  pinned to an instance). Clients on protocol 2026-07-28 have no sessions, so their plans
+  belong to the user rather than to one client.
+- At the total connection cap (1024) new connections are refused; an attacker with 16 or
+  more addresses could fill it until the idle timeouts free slots. Possible follow-up:
+  evict the longest-idle or never-authenticated connection instead.
 - Plans live in memory and are lost when the server restarts. This is intended:
   a stale plan should not survive a restart.
 - No group management tools yet (task 21).

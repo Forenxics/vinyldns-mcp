@@ -54,6 +54,8 @@ jobs:
         run: python3 scripts/smoke_test_admin.py target/debug/vinyldns-mcp
       - name: Tool allowlist and write policy
         run: python3 scripts/smoke_test_policy.py target/debug/vinyldns-mcp
+      - name: HTTP transport (two users, DNS targets, TLS)
+        run: python3 scripts/smoke_test_http.py target/debug/vinyldns-mcp
       - name: Container logs
         if: failure()
         run: |

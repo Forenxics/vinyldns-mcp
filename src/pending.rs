@@ -302,6 +302,15 @@ impl PendingStore {
         }
     }
 
+    /// Drops every plan made in transport session `session`, when the
+    /// session ends. Returns how many were dropped.
+    pub fn purge_session(&self, session: &str) -> usize {
+        let mut map = self.lock();
+        let before = map.len();
+        map.retain(|_, c| c.owner.session.as_deref() != Some(session));
+        before - map.len()
+    }
+
     /// `owner`'s live plans, longest remaining first.
     pub fn list(&self, owner: &Owner) -> Vec<PendingSummary> {
         let now = Instant::now();
@@ -416,6 +425,27 @@ mod tests {
         }
         // Still pending for its owner.
         assert_eq!(store.take(&alice, &c.token).unwrap().summary, "a");
+    }
+
+    #[test]
+    fn closing_a_session_purges_only_its_plans() {
+        let store = PendingStore::with_limits(Duration::from_secs(60), PendingLimits::SHARED);
+        let a = store
+            .insert(&user(1, Some("s1")), approved(), "a".into(), json!({}))
+            .unwrap();
+        let b = store
+            .insert(&user(1, Some("s1")), approved(), "b".into(), json!({}))
+            .unwrap();
+        let c = store
+            .insert(&user(1, Some("s2")), approved(), "c".into(), json!({}))
+            .unwrap();
+        let d = store.insert(&user(1, None), approved(), "d".into(), json!({})).unwrap();
+        assert_eq!(store.purge_session("s1"), 2);
+        assert!(store.peek(&user(1, Some("s1")), &a.token).is_err());
+        assert!(store.peek(&user(1, Some("s1")), &b.token).is_err());
+        assert!(store.peek(&user(1, Some("s2")), &c.token).is_ok());
+        assert!(store.peek(&user(1, None), &d.token).is_ok());
+        assert_eq!(store.purge_session("s1"), 0);
     }
 
     #[test]

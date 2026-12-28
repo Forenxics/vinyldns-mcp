@@ -7,8 +7,9 @@ message that names the variable.
 | Variable | Required | Default | Description |
 |---|---|---|---|
 | `VINYLDNS_API_URL` | yes | – | Base URL of the VinylDNS **API** (not the portal), e.g. `https://vinyldns-api.example.com`. A path prefix is allowed (`https://gw.example.com/vinyldns`). |
-| `VINYLDNS_ACCESS_KEY` | yes | – | Your VinylDNS access key. |
-| `VINYLDNS_SECRET_KEY` | yes | – | Your VinylDNS secret key. It is never logged or shown in debug output. |
+| `VINYLDNS_ACCESS_KEY` | stdio | – | Your VinylDNS access key. Must not be set over HTTP, where each client sends its own. |
+| `VINYLDNS_SECRET_KEY` | stdio | – | Your VinylDNS secret key. It is never logged or shown in debug output. Must not be set over HTTP. |
+| `VINYLDNS_MCP_TRANSPORT` | no | `stdio` | `stdio`, or `http` to serve several users over the network; see [HTTP.md](HTTP.md) and [HTTP transport](#http-transport) below. |
 | `VINYLDNS_MCP_ENABLE_WRITES` | no | `false` | When `true`, registers the `plan_*`, `confirm_change` and pending-change tools. When `false`, those tools do not exist for the client at all. |
 | `VINYLDNS_MCP_ENABLE_ADMIN` | no | `false` | When `true`, also registers the zone management and batch review tools (`plan_connect_zone`, `plan_update_zone`, `plan_sync_zone`, `plan_delete_zone`, ACL rule tools, `plan_approve_batch_change`, `plan_reject_batch_change`). Requires `VINYLDNS_MCP_ENABLE_WRITES=true`; the server refuses to start otherwise. |
 | `VINYLDNS_MCP_CONFIRMATION` | no | `auto` | How `confirm_change` gets human approval: `auto` uses an elicitation dialog when the client supports it and otherwise relies on the client's tool approval prompt; `elicit` always requires a dialog and refuses to apply changes on clients without elicitation support or on MCP protocol 2026-07-28 or later (task 53); `token` never shows a dialog. |
@@ -20,8 +21,35 @@ message that names the variable.
 | `VINYLDNS_MCP_DNS_TIMEOUT_SECS` | no | `3` | Timeout for each DNS query made by the DNS check tools. |
 | `VINYLDNS_MCP_TOOLS` | no | – | Comma-separated tool names and groups (`all`, `read`, `write`, `admin`, `dns`, `wait`) to register. Narrows the tool set; it cannot enable write or admin tools that the settings above leave off. See [POLICY.md](POLICY.md). |
 | `VINYLDNS_MCP_POLICY_FILE` | no | – | Path to a TOML policy file that limits writes by zone, record type, TTL and batch size. Read once at startup. See [POLICY.md](POLICY.md). |
-| `VINYLDNS_MCP_LOG` | no | `info` | Log filter in [`tracing` `EnvFilter`](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html) syntax, e.g. `debug` or `vinyldns_mcp=debug`. Logs go to **stderr**, because stdout carries the MCP protocol. |
+| `VINYLDNS_MCP_DNS_ALLOWED_NETS` | no | – | Comma-separated `cidr[:port]` ranges (`192.0.2.0/24`, `127.0.0.1/32:19001`, `[2001:db8::/32]:5353`) the DNS tools may also query. Enforced over HTTP only, where setting it also makes every target not set by the operator match an entry; see [HTTP.md](HTTP.md#dns-checks-on-a-shared-server). |
+| `VINYLDNS_MCP_LOG` | no | `info` (over HTTP `rmcp=warn` is added unless the filter names `rmcp`) | Log filter in [`tracing` `EnvFilter`](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html) syntax, e.g. `debug` or `vinyldns_mcp=debug`. Logs go to **stderr**, because stdout carries the MCP protocol. |
 | `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` | no | – | Standard proxy variables. The system proxy configuration is honored. |
+
+## HTTP transport
+
+These apply only with `VINYLDNS_MCP_TRANSPORT=http`. In stdio mode, setting
+any of them is an error, and so is any unknown `VINYLDNS_MCP_HTTP_*` name. A
+list that is set but has no entries (such as `,`) is also an error: unset it
+instead. See [HTTP.md](HTTP.md) for how the pieces fit together.
+
+| Variable | Default | Description |
+|---|---|---|
+| `VINYLDNS_MCP_HTTP_BIND` | `127.0.0.1:8765` | Address and port to listen on. |
+| `VINYLDNS_MCP_HTTP_TLS_CERT` | – | PEM certificate chain. Required, together with `_TLS_KEY`, unless the bind address is loopback. |
+| `VINYLDNS_MCP_HTTP_TLS_KEY` | – | PEM private key. Keep it `chmod 600`; the server warns otherwise. |
+| `VINYLDNS_MCP_HTTP_ALLOWED_HOSTS` | `localhost,127.0.0.1,::1` on loopback | Comma-separated `Host` values (`host` or `host:port`) to accept; anything else gets 403. Required unless the bind address is loopback. |
+| `VINYLDNS_MCP_HTTP_ALLOWED_ORIGINS` | – (refuse any `Origin`) | Comma-separated browser origins (`https://app.example.com`, or `null`) to accept. |
+| `VINYLDNS_MCP_HTTP_ALLOWED_ACCESS_KEYS` | – (any key VinylDNS accepts) | Comma-separated access keys that may connect. Others are refused without asking VinylDNS. |
+| `VINYLDNS_MCP_HTTP_TRUSTED_PROXIES` | – | Comma-separated CIDRs of proxies whose `X-Forwarded-For` gives the client address. |
+| `VINYLDNS_MCP_HTTP_AUTH` | `keys` | How clients authenticate. `keys` is the only mode; `oauth` is reserved (task 56). |
+| `VINYLDNS_MCP_HTTP_MAX_BODY_BYTES` | `1048576` | Request body limit, 1024 to 1048576. |
+| `VINYLDNS_MCP_HTTP_MAX_SESSIONS` | `100` | Sessions in total (1 to 10000); each user may have 10. |
+| `VINYLDNS_MCP_HTTP_SESSION_IDLE_SECS` | `900` | A session with no requests for this long ends, and its plans are removed (30 to 86400). |
+| `VINYLDNS_MCP_HTTP_RATE_LIMIT` | `20` | Requests per second per user, with bursts of twice that (1 to 10000). |
+| `VINYLDNS_MCP_HTTP_AUTH_CACHE_SECS` | `60` | How long keys VinylDNS accepted are trusted before being checked again (0 to 3600; 0 checks every request). |
+| `VINYLDNS_MCP_HTTP_MAX_PENDING` | `1000` | Planned changes in total (20 to 100000); each user may have 20. |
+| `VINYLDNS_MCP_HTTP_DNS_CALLER_TARGETS` | `false` | `true` lets callers name nameservers for the DNS tools. Private, loopback and similar ranges stay refused unless `VINYLDNS_MCP_DNS_ALLOWED_NETS` covers them. |
+| `VINYLDNS_MCP_HTTP_ALLOW_TOKEN_CONFIRMATION` | – | Must be `unsafe` to combine `VINYLDNS_MCP_CONFIRMATION=token` with writes over HTTP. |
 
 ## Recommended profiles
 
@@ -62,6 +90,8 @@ VINYLDNS_MCP_ENABLE_WRITES=true
 VINYLDNS_MCP_TOOLS=read,wait,plan_create_record_set
 VINYLDNS_MCP_POLICY_FILE=/etc/vinyldns-mcp/policy.toml
 ```
+
+**A team server:** see [HTTP.md](HTTP.md#serving-a-team).
 
 ## Notes
 

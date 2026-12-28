@@ -453,6 +453,7 @@ pub struct VinylDnsServer {
     dns_nameservers: Vec<String>,
     dns_timeout: std::time::Duration,
     policy: Arc<Policy>,
+    groups: Arc<ToolGroups>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -701,8 +702,14 @@ impl VinylDnsServer {
             dns_nameservers: config.dns_nameservers.clone(),
             dns_timeout: config.dns_timeout,
             policy: config.policy.clone(),
+            groups: Arc::new(groups),
             tool_router,
         })
+    }
+
+    /// The group a tool belongs to: `read`, `write`, `admin`, `dns` or `wait`.
+    pub fn tool_group(&self, name: &str) -> &'static str {
+        self.groups.of(name)
     }
 
     /// This server acting for another caller: their client (credentials) and

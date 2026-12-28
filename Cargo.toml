@@ -19,31 +19,44 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0.104"
+bytes = "1.12.2"
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 hex = "0.4.3"
 hickory-proto = "0.26"
 hickory-resolver = { version = "0.26", default-features = false, features = ["tokio", "system-config"] }
 hmac = { version = "0.13.0", features = ["zeroize"] }
+http = "1.6.0"
+http-body = "1.1.0"
+http-body-util = "0.1.5"
+hyper = { version = "1.13.1", features = ["server", "http1", "http2"] }
+hyper-util = { version = "0.1.22", features = ["server-auto", "service", "tokio"] }
 if-addrs = "0.16.0"
 percent-encoding = "2.3.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "system-proxy"] }
 # Default features are off so that rmcp does not pull in chrono (unmaintained).
-rmcp = { version = "3.16.0", default-features = false, features = ["server", "transport-io", "macros", "schemars", "elicitation"] }
+rmcp = { version = "3.16.0", default-features = false, features = ["server", "transport-io", "macros", "schemars", "elicitation", "transport-streamable-http-server"] }
+rustls-pki-types = { version = "1.16.0", features = ["std"] }
 schemars = "1.2.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 sha2 = { version = "0.11.0", features = ["zeroize"] }
 thiserror = "2.0.21"
-tokio = { version = "1.53.2", features = ["macros", "rt-multi-thread", "io-std", "time", "sync", "io-util", "net"] }
+tokio = { version = "1.53.2", features = ["macros", "rt-multi-thread", "io-std", "time", "sync", "io-util", "net", "signal"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws-lc-rs", "tls12"] }
+tokio-util = "0.7.20"
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde"] }
+tower-service = "0.3.3"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 url = "2.5.8"
 uuid = { version = "1.27.0", features = ["v4"] }
 zeroize = "1.9.2"
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
 [dev-dependencies]
-rmcp = { version = "3.16.0", default-features = false, features = ["client", "transport-async-rw"] }
+rmcp = { version = "3.16.0", default-features = false, features = ["client", "transport-async-rw", "transport-streamable-http-client-reqwest", "elicitation"] }
 tokio = { version = "1.53.2", features = ["test-util"] }
 wiremock = "0.6.5"
 
