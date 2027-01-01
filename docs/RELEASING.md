@@ -46,8 +46,8 @@ Enterprise Cloud.)
    1. checks that the tag is a version (`vX.Y.Z` or `vX.Y.Z-suffix`), matches `Cargo.toml`, and
       has a section in `CHANGELOG.md` (otherwise it stops before building anything);
    2. runs the test suite;
-   3. builds the five targets and runs `--version` on the ones the runner can
-      execute;
+   3. builds the five targets on four runners (one macOS runner builds both macOS targets)
+      and runs `--version` on the ones the runner can execute;
    4. packages them, writes `SHA256SUMS.txt`, and attests provenance (public
       repositories only);
    5. creates the GitHub release with the changelog section as its notes, and the tag too if
@@ -57,6 +57,25 @@ Tags with a pre-release suffix (`v0.2.0-rc.1`) are published as pre-releases.
 They also need a matching `Cargo.toml` version and changelog section.
 
 Re-running the workflow for the same tag is safe: the assets are replaced.
+
+### When a macOS build is missing
+
+GitHub's macOS runners are often short. A job that gets no runner is cancelled after
+about 15 minutes ("The job was not acquired by Runner of type hosted"). The release does
+not wait for it:
+
+- The release is published as long as the tag checks and the Linux and Windows builds
+  passed. The run is marked failed, the publish job warns which macOS archives are missing,
+  and the release notes end with a note that they will follow.
+- To add them, open the run and choose **Re-run jobs → Re-run failed jobs** within 30 days
+  (the build archives are kept that long). The macOS job runs again, then the publish job
+  uploads the macOS archives, replaces `SHA256SUMS.txt`, attests the new archives (public
+  repositories only), and removes the note from the release notes. After 30 days, run the
+  workflow again for the tag instead.
+- Rebuilding a release that already has its macOS archives keeps them when no macOS
+  runner comes, so `SHA256SUMS.txt` still lists every asset.
+- A missing Linux or Windows archive stops the publish: nothing is released.
+- Cancelling the run publishes nothing.
 
 ## Unsigned binaries
 

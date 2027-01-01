@@ -2,11 +2,27 @@
 
 _Updated at the end of every working session._
 
-## Current state: v0.3.0 released (2026-12-23); v0.4.0 in progress: HTTP transport (task 22), PR 1 (22a + 22b) merged, PR 2 (22c-22f) merged as PR #21 on 2026-12-28; task 22 complete; v0.4.0 release PR open (2026-12-28)
+## Current state: v0.3.0 released (2026-12-23); v0.4.0 in progress: HTTP transport (task 22), PR 1 (22a + 22b) merged, PR 2 (22c-22f) merged as PR #21 on 2026-12-28; task 22 complete; release PR merged (PR #23); release blocked by macOS runners, fix in progress (task 58)
 
-**Last session: 2026-12-24 (session 12: tasks 22c-22f, v0.4.0 PR 2)**
+**Last session: 2027-01-01 (session 13: v0.4.0 release, task 58)**
 
 ### Done this session
+- Release PR #23 merged (version 0.4.0, changelog section, README status; task 59).
+- The Release workflow failed twice (2026-12-28 and 2026-12-29): a macOS arm64 job got no
+  runner ("not acquired by Runner of type hosted", GitHub notes macOS arm64 capacity
+  limits), so the publish step was skipped. No tag or release was created.
+- Workaround tried: macOS archives built on NoMac and all five archives handed over for a
+  manual release; this session cannot create releases (HTTP 403), and the owner's manual
+  publish did not go through.
+- Task 58 (this PR): one macOS runner builds both macOS archives, and the release is
+  published without them when no macOS runner comes; re-running the failed job adds them.
+  Changelog date moved to the actual release day (2027-01-01).
+- Twin review of task 58: no blocking findings; 1 should-fix (re-run deadline vs artifact
+  retention: retention raised to 30 days and documented) and 5 nits, 4 taken (keep existing
+  macOS assets when rebuilding, no `grep -q` in a pipe, cache key, attestation wording).
+  Left as a follow-up: relative links in CHANGELOG.md break in GitHub release notes.
+
+### Earlier (session 12: tasks 22c-22f, v0.4.0 PR 2)
 - Tasks 22c and 22d implemented on `feat/22c-22d-http-transport` (not pushed yet):
   - 22c: `Transport` and `HttpConfig` in `src/config.rs` with every setting and startup
     rule of design §6 (TLS required off loopback, allowed hosts required off loopback, no
@@ -319,9 +335,9 @@ _Updated at the end of every working session._
 ### Next steps
 1. Owner: create tag `v0.1.0` on commit `b88d355` (task 16c), so the changelog's 0.1.0 link works.
 2. Try the released binary in Claude Code or Claude Desktop with a real user (task 17).
-3. Release v0.4.0: merge the release PR, then the owner runs **Actions → Release → Run
-   workflow** with `v0.4.0` (task 59). Then the v0.4.0
-   release, the stdio follow-ups (54, 55), and task 53 when clients support it.
+3. Merge the task 58 PR, then the owner runs **Actions → Release → Run workflow** on `main`
+   with `v0.4.0` (task 59). If the macOS archives are missing, re-run the failed jobs.
+4. Then the stdio follow-ups (54, 55), and task 53 when clients support it.
 
 ### Decisions
 - Private repository `Forenxics/vinyldns-mcp`.

@@ -34,6 +34,7 @@ When a task finishes, its stage is set to **Completed** and the date is recorded
 | 2026-12-24 | Twin review round 2: 5 should-fix findings and 5 nits, all accepted and fixed (stalled-connection timeout, Content-Length kept, proxy docs and warning, doc corrections, more tests); a new trace-log test found rmcp logging raw session IDs at info, so `rmcp=warn` is now forced over HTTP |
 | 2026-12-28 | PR #21 merged (tasks 22c-22f, v0.4.0 PR 2): all 7 CI checks green, including macOS and the new live HTTP smoke suite. Task 22 is complete; v0.4.0 is ready to release |
 | 2026-12-28 | v0.4.0 release prepared (version, changelog section, README status); task 59 |
+| 2027-01-01 | v0.4.0 release runs stopped twice on missing macOS runners; task 58 (release workflow resilience) started |
 
 ## Tasks
 
@@ -110,5 +111,5 @@ When a task finishes, its stage is set to **Completed** and the date is recorded
 | 55 | stdio: optional DNS outbound address policy (the task 22b policy, opt-in for stdio) | Waiting (owner: add as a task, 2026-12-22) | |
 | 56 | OAuth mode for the HTTP transport (design B: OAuth 2.1 resource server and self-enrolment key vault), built on task 22's seams, with the review's conditions | Waiting (after task 22; release not set) | |
 | 57 | Release v0.3.0 (tasks 26-33, 52) | Completed | 2026-12-23 |
-| 58 | Optional: release workflow resilience: publish the Linux and Windows builds when macOS runners are unavailable, and add the macOS archives later (the workflow can already upload to an existing release) | Waiting (proposed 2026-12-23, after macOS runner shortages on PR #14 and the v0.3.0 release) | |
-| 59 | Release v0.4.0 (task 22, the HTTP transport) | In progress (release PR; the owner starts the Release workflow after merge) | 2026-12-28 |
+| 58 | Release workflow resilience: one macOS runner builds both macOS archives; publish the Linux and Windows builds when no macOS runner is available, and add the macOS archives by re-running the failed job | Testing (PR open; first real test is the v0.4.0 release) | 2027-01-01 |
+| 59 | Release v0.4.0 (task 22, the HTTP transport) | In progress (release runs on 2026-12-28 and 2026-12-29 stopped on missing macOS runners; waits on task 58) | 2026-12-28 |
