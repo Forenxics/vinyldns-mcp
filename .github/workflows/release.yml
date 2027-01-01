@@ -142,7 +142,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Add the Rust targets
         shell: bash
-        run: rustup target add $TARGETS
+        run: |
+          read -ra targets <<< "$TARGETS"
+          rustup target add "${targets[@]}"
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.artifact }}
