@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.4.0] - 2026-12-28
+## [0.4.0] - 2027-01-01
 
 An HTTP transport, so one server can serve a team with each user's own VinylDNS keys,
 with per-user isolation, in-process TLS, limits and a DNS outbound address policy.
@@ -49,6 +49,9 @@ with per-user isolation, in-process TLS, limits and a DNS outbound address polic
   the smoke workflow.
 
 ### Changed
+- Release workflow: one macOS runner builds both macOS archives, and a release is published
+  without them when no macOS runner is available. Re-running the failed job adds them
+  later. See [docs/RELEASING.md](docs/RELEASING.md).
 - Unknown `VINYLDNS_MCP_HTTP_*` variables, and HTTP settings on a stdio server, are now
   startup errors.
 - The hint for a 401 from VinylDNS also names the HTTP key headers.
